@@ -268,6 +268,26 @@ function upstreamError(e) {
   }
   return { status: 502, body: { error: { message: msg, type: 'upstream_error' } } };
 }
+
+/**
+ * No lane can serve. Distinguish "never configured" from "all tokens dead",
+ * because the fix is completely different for the caller.
+ */
+function noLane(res, anthropic = false) {
+  let hint = 'all lanes muted/dead or none configured';
+  let code = 'no_lane';
+  try {
+    const s = registry.status();
+    const lanes = (s && s.lanes) || [];
+    if (lanes.length && lanes.every((l) => l.last_error === 'token_dead')) {
+      hint = 'the DeepSeek token is revoked/expired — set a fresh DEEPSEEK_TOKEN and redeploy';
+      code = 'token_revoked';
+    }
+  } catch { /* registry not ready */ }
+  const message = `no DeepSeek lane available (${hint})`;
+  if (anthropic) return sendJson(res, 503, { type: 'error', error: { type: 'api_error', message, code } });
+  return sendJson(res, 503, { error: { message, type: code } });
+}
 function readBody(req) {
   return new Promise((resolve) => {
     let d = '';
@@ -314,7 +334,7 @@ async function handleChat(req, res) {
   if (!authed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
   const body = await readBody(req);
   const acct = await pickAccount();
-  if (!acct) return sendJson(res, 503, { error: { message: 'no DeepSeek lane available (all lanes muted/dead or none configured)' } });
+  if (!acct) return noLane(res);
 
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
@@ -385,7 +405,7 @@ async function handleMessages(req, res) {
   if (!authed(req)) return sendJson(res, 401, { type: 'error', error: { type: 'authentication_error', message: 'unauthorized' } });
   const body = await readBody(req);
   const acct = await pickAccount();
-  if (!acct) return sendJson(res, 503, { type: 'error', error: { type: 'api_error', message: 'no DeepSeek lane available' } });
+  if (!acct) return noLane(res, true);
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
   let prompt = '';
@@ -457,7 +477,7 @@ async function handleFiles(req, res) {
   if (!authed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
   const body = await readBody(req);
   const acct = await pickAccount();
-  if (!acct) return sendJson(res, 503, { error: { message: 'no DeepSeek lane available' } });
+  if (!acct) return noLane(res);
   const b64 = body.content_base64 || body.data || body.file || '';
   let bytes;
   try { bytes = Buffer.from(String(b64), 'base64'); } catch { return sendJson(res, 400, { error: { message: 'invalid base64 content_base64' } }); }
