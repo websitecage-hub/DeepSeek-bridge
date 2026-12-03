@@ -1,0 +1,5 @@
+node_modules/
+*.log
+data/state.json
+sidecar/ds-sidecar
+.DS_Store

@@ -1,0 +1,593 @@
+#!/usr/bin/env node
+/**
+ * api_server.js — the public OpenAI-compatible surface (Render, Plane A).
+ *
+ * It never invents identity: it takes a token from the account registry and
+ * speaks to DeepSeek through lib/dsclient.js (which egresses via the Go sidecar
+ * with a residential proxy). If the DS lane is unhealthy it answers from the
+ * fallback provider pool so the endpoint stays up.
+ *
+ * Endpoints: GET /healthz, GET /v1/models, POST /v1/chat/completions,
+ *            POST /v1/messages (Anthropic-shaped).
+ */
+'use strict';
+
+const http = require('http');
+const crypto = require('crypto');
+const { DeepSeekClient } = require('./lib/dsclient');
+const { Pacer } = require('./lib/stealth');
+const proxypool = require('./lib/proxypool');
+const registry = require('./lib/registry');
+const { HifManager } = require('./lib/hif');
+const { DeepSeekAuth } = require('./lib/dsauth');
+
+const PORT = Number(process.env.PORT || 8080);
+const DS_BASE = process.env.DS_BASE || 'https://chat.deepseek.com/api/v0';
+// Match the account's own locale/region (coherent fingerprint); overridable.
+const DS_LOCALE = process.env.DEEPSEEK_LOCALE || 'en_IN';
+const SIDECAR = process.env.SIDECAR
+  ? parseEndpoint(process.env.SIDECAR)
+  : { host: '127.0.0.1', port: 8787, profile: process.env.SIDECAR_PROFILE || 'chrome_android' };
+const API_KEY = process.env.API_KEY || '';
+// Pool-driven egress: each account gets a sticky residential proxy whose country
+// matches the account (default India, matching the captured device's +5:30).
+const PROXY_COUNTRY = process.env.DS_PROXY_COUNTRY || 'in';
+const PROXY_TTL_MS = Number(process.env.DS_PROXY_TTL_MS || 10 * 60 * 1000);
+const ROUTES = new Map(); // accountId -> { upstream, ts, attempt }
+const pacer = new Pacer();
+const HIF = new Map();    // laneId -> HifManager
+
+function hifFor(acct) {
+  let m = HIF.get(acct.id);
+  if (!m) { m = new HifManager({ initial: acct.hif || {} }); HIF.set(acct.id, m); }
+  return m;
+}
+function persistHif(acct) {
+  const m = HIF.get(acct.id);
+  if (!m) return;
+  const snap = m.snapshot();
+  if (Object.keys(snap.values).length) {
+    try { registry.updateLane(acct.id, { hif: snap.values }); } catch {}
+  }
+}
+
+const reloginInFlight = new Map();
+/** Re-login a dead lane from stored credentials (the autonomy loop). */
+async function reloginLane(acct) {
+  const creds = acct && acct.credentials;
+  if (!creds || !creds.email || !creds.password) return null;
+  if (reloginInFlight.has(acct.id)) return reloginInFlight.get(acct.id);
+  const p = (async () => {
+    try {
+      const auth = new DeepSeekAuth({
+        base: DS_BASE, sidecar: SIDECAR, upstream: upstreamFor(acct),
+        deviceId: acct.deviceId, timezoneOffset: acct.timezoneOffset, cookies: acct.cookies,
+        locale: acct.locale || DS_LOCALE,
+      });
+      const r = await auth.loginAndDecide({
+        email: creds.email, password: creds.password, deviceId: acct.deviceId,
+        hif: hifFor(acct).headers(),
+      });
+      if (r.token) {
+        acct.token = r.token;
+        if (r.cookies && Object.keys(r.cookies).length) acct.cookies = { ...acct.cookies, ...r.cookies };
+        registry.updateLane(acct.id, { token: r.token, cookies: acct.cookies });
+        registry.reportSuccess(acct);
+        console.log(`[auth] lane ${acct.id} re-logged in (${r.mode})`);
+      } else {
+        console.error(`[auth] lane ${acct.id} re-login failed: ${r.mode} code=${r.code} ${r.msg}`);
+      }
+      return r;
+    } catch (e) {
+      console.error(`[auth] lane ${acct.id} re-login error: ${e.message}`);
+      return null;
+    } finally {
+      reloginInFlight.delete(acct.id);
+    }
+  })();
+  reloginInFlight.set(acct.id, p);
+  return p;
+}
+
+function parseEndpoint(s) {
+  const [host, port] = String(s).replace(/^https?:\/\//, '').split(':');
+  return { host, port: Number(port || 8787), profile: process.env.SIDECAR_PROFILE || 'chrome_android' };
+}
+
+function parseHostPort(s) {
+  const [host, port] = String(s).replace(/^https?:\/\//, '').split(':');
+  return { host, port: Number(port) };
+}
+
+// ---------------------------------------------------------------------------
+// account registry (single-account bootstrap; multi-lane plugs in here)
+// ---------------------------------------------------------------------------
+function parseCookiesEnv(v) {
+  if (!v) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  if (s.startsWith('{')) { try { return JSON.parse(s); } catch { return null; } }
+  const out = {};
+  for (const part of s.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  return Object.keys(out).length ? out : null;
+}
+function accountFromEnv() {
+  const token = process.env.DEEPSEEK_TOKEN || '';
+  if (!token) return null;
+  return {
+    id: process.env.DEEPSEEK_ACCOUNT || 'default',
+    token,
+    deviceId: process.env.DEEPSEEK_DEVICE_ID || '',
+    timezoneOffset: Number(process.env.DEEPSEEK_TZ_OFFSET || 19800),
+    locale: DS_LOCALE,
+    // WAF/CF clearance travels with the identity: aws-waf-token, ds_session_id,
+    // cf_clearance, etc. (k=v; k=v or a JSON object).
+    cookies: parseCookiesEnv(process.env.DEEPSEEK_COOKIES) || {},
+    proxyOverride: process.env.DS_PROXY ? parseHostPort(process.env.DS_PROXY) : null,
+  };
+}
+
+/**
+ * The env lane is only a bootstrap seed. After the first boot the persisted
+ * registry (local file / private Gist) is authoritative, so a restarted Render
+ * instance rehydrates every lane together with its mute/dead state.
+ */
+let registryReady = null;
+function ensureRegistry() {
+  if (!registryReady) {
+    const seed = accountFromEnv();
+    registryReady = registry.init({ bootstrap: seed ? [seed] : [] });
+  }
+  return registryReady;
+}
+
+/** Pick the next lane that is currently allowed to serve. */
+async function pickAccount() {
+  await ensureRegistry();
+  return registry.pickLane();
+}
+
+/**
+ * Resolve the egress for an account: an explicit DS_PROXY wins; otherwise a
+ * sticky, country-matched residential proxy from the pool, cached for a while.
+ * Returns null (direct from Render) only if no clean proxy is available.
+ */
+function upstreamFor(acct) {
+  if (process.env.DS_NO_PROXY === '1') return null;      // force direct (tests / debugging)
+  if (acct.proxyOverride) return acct.proxyOverride;      // explicit DS_PROXY wins
+  const now = Date.now();
+  const r = ROUTES.get(acct.id);
+  if (r && now - r.ts < PROXY_TTL_MS) return r.upstream;
+  const attempt = r ? r.attempt : 0;
+  let upstream = null;
+  try {
+    // The attempt suffix makes rotation deterministic-but-different: after a
+    // failure we advance to the next-best proxy instead of re-picking the same.
+    const key = acct.id + (attempt ? '#' + attempt : '');
+    const p = proxypool.pick(key, { country: PROXY_COUNTRY });
+    if (p) upstream = { host: p.host, port: p.port, exitIp: p.exitIp, isp: p.isp, countryCode: p.countryCode };
+  } catch { /* pool unavailable -> direct */ }
+  ROUTES.set(acct.id, { upstream, ts: now, attempt });
+  return upstream;
+}
+function rotateProxy(acct) {
+  const r = ROUTES.get(acct.id);
+  ROUTES.set(acct.id, { upstream: null, ts: 0, attempt: (r ? r.attempt : 0) + 1 });
+}
+
+function clientFor(acct) {
+  return new DeepSeekClient({
+    token: acct.token, deviceId: acct.deviceId, timezoneOffset: acct.timezoneOffset,
+    locale: acct.locale || DS_LOCALE,
+    cookies: acct.cookies || null,
+    upstream: upstreamFor(acct), sidecar: SIDECAR, base: DS_BASE,
+    hif: hifFor(acct),
+  });
+}
+
+/** Run a lane operation, rotating the proxy and retrying once on transport failure. */
+async function withRetry(acct, fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    if (isTransportError(e)) {
+      console.error(`[api] lane transport error (${e.message}); rotating proxy and retrying`);
+      rotateProxy(acct);
+      return await fn();
+    }
+    // A dead token can be refreshed from stored credentials without a human.
+    if (process.env.DSAUTH_AUTO === '1' && acct && acct.credentials) {
+      const c = registry.classify(e);
+      if (c.kind === 'dead') {
+        const r = await reloginLane(acct);
+        if (r && r.token) return await fn();
+      }
+    }
+    throw e;
+  }
+}
+function isTransportError(e) {
+  if (!e) return false;
+  if (e.status === 403 || e.status === 429 || e.status >= 500) return true;
+  return /timeout|ECONNRESET|ECONNREFUSED|socket|CONNECT|upstream|EPIPE|EAI_AGAIN|network/i.test(String(e.message || ''));
+}
+
+// conversationId -> { accountId, sessionId }
+const sessions = new Map();
+function sessionKey(body) {
+  return body.conversation_id || body.session_id || body.user || 'anon';
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helpers
+// ---------------------------------------------------------------------------
+function sendJson(res, code, obj) {
+  const b = JSON.stringify(obj);
+  res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b) });
+  res.end(b);
+}
+function readBody(req) {
+  return new Promise((resolve) => {
+    let d = '';
+    req.on('data', (c) => { d += c; if (d.length > 8 << 20) req.destroy(); });
+    req.on('end', () => { try { resolve(d ? JSON.parse(d) : {}); } catch { resolve({}); } });
+  });
+}
+function authed(req) {
+  if (!API_KEY) return true;
+  const h = req.headers['authorization'] || '';
+  return h === `Bearer ${API_KEY}` || h === API_KEY;
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI chat
+// ---------------------------------------------------------------------------
+function lastUserPrompt(messages = []) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m && m.role === 'user') {
+      if (typeof m.content === 'string') return m.content;
+      if (Array.isArray(m.content)) return m.content.map((p) => (typeof p === 'string' ? p : p.text || '')).join('');
+    }
+  }
+  return '';
+}
+
+// Map request options onto DeepSeek's web-UI toggles.
+//   deep_think / thinking      -> thinking_enabled   (the "DeepThink" button)
+//   search / web_search        -> search_enabled     (the "Search" button)
+//   file_ids / ref_file_ids    -> ref_file_ids       (uploaded files, parsed server-side)
+//   model_type                 -> model_type
+function laneOptions(body, model) {
+  const thinking = body.deep_think != null ? !!body.deep_think
+    : body.thinking != null ? !!body.thinking
+    : /reason|think/.test(model);
+  const search = !!(body.search != null ? body.search : (body.web_search != null ? body.web_search : body.search_enabled));
+  const modelType = body.model_type || 'default';
+  const refFileIds = body.file_ids || body.ref_file_ids || [];
+  return { thinking, search, modelType, refFileIds: Array.isArray(refFileIds) ? refFileIds : [] };
+}
+
+async function handleChat(req, res) {
+  if (!authed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
+  const body = await readBody(req);
+  const acct = await pickAccount();
+  if (!acct) return sendJson(res, 503, { error: { message: 'no DeepSeek lane available (all lanes muted/dead or none configured)' } });
+
+  const model = body.model || 'deepseek-chat';
+  const opts = laneOptions(body, model);
+  const prompt = lastUserPrompt(body.messages);
+  const key = sessionKey(body);
+  const stream = !!body.stream;
+  const id = 'chatcmpl-' + crypto.randomBytes(12).toString('hex');
+  const created = Math.floor(Date.now() / 1000);
+
+  try {
+    const result = await pacer.run(acct.id, () => withRetry(acct, async () => {
+      const client = clientFor(acct);
+      let s = sessions.get(key);
+      // A conversation is pinned to the identity that created its DS session;
+      // if the lane changed (mute / rotation) we must not reuse that session.
+      if (!s || s.accountId !== acct.id) { s = { accountId: acct.id, sessionId: await client.createSession() }; sessions.set(key, s); }
+      const deltas = [];
+      for await (const d of client.completion({
+        sessionId: s.sessionId, prompt, modelType: opts.modelType,
+        thinking: opts.thinking, search: opts.search, refFileIds: opts.refFileIds,
+        parentMessageId: s.lastResponseId || null,
+        onReady: (r) => { if (r && r.response_message_id != null) s.lastResponseId = r.response_message_id; },
+      })) {
+        deltas.push(d);
+      }
+      return deltas;
+    }));
+    registry.reportSuccess(acct);
+    persistHif(acct);
+
+    if (!stream) {
+      let content = ''; let reasoning_content = '';
+      for (const d of result) { if (d.content) content += d.content; if (d.reasoning) reasoning_content += d.reasoning; }
+      const msg = { role: 'assistant', content };
+      if (reasoning_content) msg.reasoning_content = reasoning_content;
+      return sendJson(res, 200, {
+        id, object: 'chat.completion', created, model,
+        choices: [{ index: 0, message: msg, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      });
+    }
+
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    const chunk = (delta, finish = null) => {
+      res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+    };
+    chunk({ role: 'assistant', content: '' });
+    for (const d of result) {
+      if (d.reasoning) chunk({ reasoning_content: d.reasoning });
+      if (d.content) chunk({ content: d.content });
+    }
+    chunk({}, 'stop');
+    res.write('data: [DONE]\n\n');
+    res.end();
+  } catch (e) {
+    if (acct) registry.reportFailure(acct, e);
+    const code = e && e.status === 429 ? 429 : 502;
+    if (!res.headersSent) sendJson(res, code, { error: { message: String(e && e.message || e), type: 'upstream_error' } });
+    else res.end();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Anthropic messages (thin mapping onto the same DS lane)
+// ---------------------------------------------------------------------------
+async function handleMessages(req, res) {
+  if (!authed(req)) return sendJson(res, 401, { type: 'error', error: { type: 'authentication_error', message: 'unauthorized' } });
+  const body = await readBody(req);
+  const acct = await pickAccount();
+  if (!acct) return sendJson(res, 503, { type: 'error', error: { type: 'api_error', message: 'no DeepSeek lane available' } });
+  const model = body.model || 'deepseek-chat';
+  const opts = laneOptions(body, model);
+  let prompt = '';
+  if (typeof body.system === 'string') prompt += body.system + '\n\n';
+  for (const m of body.messages || []) if (m.role === 'user') prompt += (typeof m.content === 'string' ? m.content : JSON.stringify(m.content));
+  const key = sessionKey(body);
+  const stream = !!body.stream;
+  const msgId = 'msg_' + crypto.randomBytes(12).toString('hex');
+  try {
+    const result = await pacer.run(acct.id, () => withRetry(acct, async () => {
+      const client = clientFor(acct);
+      let s = sessions.get(key);
+      if (!s || s.accountId !== acct.id) { s = { accountId: acct.id, sessionId: await client.createSession() }; sessions.set(key, s); }
+      const out = [];
+      for await (const d of client.completion({
+        sessionId: s.sessionId, prompt, modelType: opts.modelType,
+        thinking: opts.thinking, search: opts.search, refFileIds: opts.refFileIds,
+        parentMessageId: s.lastResponseId || null,
+        onReady: (r) => { if (r && r.response_message_id != null) s.lastResponseId = r.response_message_id; },
+      })) out.push(d);
+      return out;
+    }));
+    registry.reportSuccess(acct);
+    persistHif(acct);
+    let text = ''; let think = '';
+    for (const d of result) { if (d.content) text += d.content; if (d.reasoning) think += d.reasoning; }
+    if (!stream) {
+      const content = [];
+      if (think) content.push({ type: 'thinking', thinking: think });
+      content.push({ type: 'text', text });
+      return sendJson(res, 200, { id: msgId, type: 'message', role: 'assistant', model, content, stop_reason: 'end_turn', usage: { input_tokens: 0, output_tokens: 0 } });
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    const ev = (t, d) => res.write(`event: ${t}\ndata: ${JSON.stringify(d)}\n\n`);
+    ev('message_start', { type: 'message_start', message: { id: msgId, type: 'message', role: 'assistant', model, content: [], usage: { input_tokens: 0, output_tokens: 0 } } });
+    ev('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+    for (const d of result) if (d.content) ev('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: d.content } });
+    ev('content_block_stop', { type: 'content_block_stop', index: 0 });
+    ev('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 0 } });
+    ev('message_stop', { type: 'message_stop' });
+    res.end();
+  } catch (e) {
+    if (acct) registry.reportFailure(acct, e);
+    if (!res.headersSent) sendJson(res, 502, { type: 'error', error: { type: 'api_error', message: String(e && e.message || e) } });
+    else res.end();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// file upload (proxy to DeepSeek's parser -> returns a file id for chat turns)
+// ---------------------------------------------------------------------------
+function findFileId(j) {
+  const stack = [j]; const seen = new Set();
+  while (stack.length) {
+    const x = stack.pop();
+    if (!x || typeof x !== 'object' || seen.has(x)) continue;
+    seen.add(x);
+    for (const k of ['file_id', 'fileId', 'id']) {
+      if (typeof x[k] === 'string' && x[k].length >= 4) return x[k];
+    }
+    for (const v of Object.values(x)) if (v && typeof v === 'object') stack.push(v);
+  }
+  return null;
+}
+
+async function handleFiles(req, res) {
+  if (!authed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
+  const body = await readBody(req);
+  const acct = await pickAccount();
+  if (!acct) return sendJson(res, 503, { error: { message: 'no DeepSeek lane available' } });
+  const b64 = body.content_base64 || body.data || body.file || '';
+  let bytes;
+  try { bytes = Buffer.from(String(b64), 'base64'); } catch { return sendJson(res, 400, { error: { message: 'invalid base64 content_base64' } }); }
+  if (!bytes.length) return sendJson(res, 400, { error: { message: 'empty file — POST {filename, content_base64}' } });
+  try {
+    const client = clientFor(acct);
+    const up = await withRetry(acct, () => client.uploadFile({
+      filename: body.filename || 'upload.bin',
+      contentType: body.content_type || 'application/octet-stream',
+      data: bytes,
+    }));
+    if (up.status >= 400) {
+      registry.reportFailure(acct, { status: up.status, message: 'upload failed: ' + String(up.text).slice(0, 200) });
+      return sendJson(res, up.status, { error: { message: 'upstream upload failed', upstream: String(up.text).slice(0, 500) } });
+    }
+    registry.reportSuccess(acct);
+    return sendJson(res, 200, {
+      id: findFileId(up.json), object: 'file',
+      filename: body.filename || 'upload.bin', bytes: bytes.length, upstream: up.json,
+    });
+  } catch (e) {
+    if (acct) registry.reportFailure(acct, e);
+    return sendJson(res, 502, { error: { message: String((e && e.message) || e) } });
+  }
+}
+
+// ---------------------------------------------------------------------------
+const server = http.createServer(async (req, res) => {
+  const path = req.url.split('?')[0];
+  try {
+    if (path === '/healthz') {
+      await ensureRegistry();
+      const lanes = registry.status();
+      const acct = registry.pickLane();
+      const route = acct ? upstreamFor(acct) : null;
+      return sendJson(res, 200, {
+        ok: true, provider: 'deepseek-web', ds_base: DS_BASE,
+        sidecar: SIDECAR, has_account: !!acct, sessions: sessions.size,
+        lanes,
+        proxy_country: PROXY_COUNTRY,
+        egress: route ? `${route.host}:${route.port}` : 'direct',
+        egress_isp: route ? route.isp || null : null,
+        uptime_s: Math.floor(process.uptime()),
+      });
+    }
+    if (path === '/proxyz') {
+      const d = proxypool.read();
+      await ensureRegistry();
+      const acct = registry.pickLane();
+      return sendJson(res, 200, {
+        pool: d ? {
+          updated: d.updated, countries: d.countries,
+          tested: d.tested, alive: d.alive, clean: d.clean, mobile: d.mobile,
+          top: d.entries.filter((e) => !e.hosting).slice(0, 10).map((e) => ({
+            proxy: e.proxy, exitIp: e.exitIp, countryCode: e.countryCode, isp: e.isp,
+            mobile: e.mobile, latencyMs: e.latencyMs, uptimePercent: e.uptimePercent, score: e.score,
+          })),
+        } : null,
+        route: acct ? upstreamFor(acct) : null,
+      });
+    }
+    if (path === '/v1/capabilities') {
+      return sendJson(res, 200, {
+        object: 'capabilities',
+        features: {
+          streaming: true, anthropic_messages: true, reasoning_content: true,
+          deep_think: true, web_search: true, file_upload: true, file_ids: true,
+          model_type: true, multi_turn: true, multi_lane: true, hif: true,
+          auth_relogin: true, admin: true,
+        },
+        options: {
+          deep_think: 'body.deep_think | body.thinking | model matching /reason|think/',
+          web_search: 'body.search | body.web_search',
+          file_ids: 'body.file_ids | body.ref_file_ids (from POST /v1/files)',
+          model_type: 'body.model_type',
+          conversation: 'body.conversation_id keeps multi-turn context (parent_message_id chaining)',
+        },
+        models: ['deepseek-chat', 'deepseek-reasoner'],
+      });
+    }
+    if (path === '/v1/models') {
+      return sendJson(res, 200, { object: 'list', data: [
+        { id: 'deepseek-chat', object: 'model', owned_by: 'deepseek' },
+        { id: 'deepseek-reasoner', object: 'model', owned_by: 'deepseek' },
+      ] });
+    }
+    if (path === '/v1/files' && req.method === 'POST') return handleFiles(req, res);
+    if (path === '/v1/chat/completions' && req.method === 'POST') return handleChat(req, res);
+    if (path === '/v1/messages' && req.method === 'POST') return handleMessages(req, res);
+
+    // ---- admin: multi-lane control (bearer-protected) ---------------------
+    if (path === '/admin/lanes' || path.startsWith('/admin/lanes/')) {
+      if (!authed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
+      await ensureRegistry();
+      if (path === '/admin/lanes' && req.method === 'GET') {
+        return sendJson(res, 200, { lanes: registry.listLanes(), status: registry.status() });
+      }
+      if (path === '/admin/lanes' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!body || !body.id) return sendJson(res, 400, { error: { message: 'id required' } });
+        try {
+          const lane = registry.addLane(body);
+          return sendJson(res, 200, { ok: true, lane: registry.listLanes().find((l) => l.id === lane.id) });
+        } catch (e) { return sendJson(res, 400, { error: { message: e.message } }); }
+      }
+      const m = path.match(/^\/admin\/lanes\/([^/]+)(?:\/(login|mute|unmute|refresh))?$/);
+      if (m) {
+        const id = decodeURIComponent(m[1]);
+        const action = m[2] || null;
+        if (!action && req.method === 'DELETE') {
+          return sendJson(res, registry.removeLane(id) ? 200 : 404, { ok: true, removed: id });
+        }
+        if (action === 'mute' && req.method === 'POST') {
+          const body = await readBody(req);
+          const ok = registry.mute(id, Number(body.ms || 0) || undefined);
+          return sendJson(res, ok ? 200 : 404, { ok, muted: id });
+        }
+        if (action === 'unmute' && req.method === 'POST') {
+          return sendJson(res, registry.unmute(id) ? 200 : 404, { ok: true, unmuted: id });
+        }
+        if (action === 'refresh' && req.method === 'POST') {
+          const lane = registry.getLane(id);
+          if (!lane) return sendJson(res, 404, { error: { message: 'lane not found' } });
+          if (!lane.token) return sendJson(res, 400, { error: { message: 'lane has no token' } });
+          const auth = new DeepSeekAuth({
+            base: DS_BASE, sidecar: SIDECAR, upstream: upstreamFor(lane),
+            deviceId: lane.deviceId, timezoneOffset: lane.timezoneOffset, cookies: lane.cookies,
+            locale: lane.locale || DS_LOCALE,
+          });
+          const r = await auth.current({ token: lane.token, hif: hifFor(lane).headers() });
+          hifFor(lane).capture(r.headers);
+          if (r.token) registry.updateLane(id, { token: r.token });
+          const snap = hifFor(lane).snapshot();
+          if (Object.keys(snap.values).length) registry.updateLane(id, { hif: snap.values });
+          if (r.status === 401 || r.code === 40003) registry.reportFailure(lane, { code: 40003, message: 'token dead on refresh' });
+          return sendJson(res, 200, { ok: r.status < 400, code: r.code, hif: Object.keys(snap.values), fresh: snap.fresh });
+        }
+        if (action === 'login' && req.method === 'POST') {
+          const body = await readBody(req);
+          const lane = registry.getLane(id);
+          if (!lane) return sendJson(res, 404, { error: { message: 'lane not found' } });
+          const creds = {
+            email: body.email || (lane.credentials && lane.credentials.email),
+            password: body.password || (lane.credentials && lane.credentials.password),
+          };
+          if (!creds.email || !creds.password) return sendJson(res, 400, { error: { message: 'email + password required' } });
+          const auth = new DeepSeekAuth({
+            base: DS_BASE, sidecar: SIDECAR, upstream: upstreamFor(lane),
+            deviceId: lane.deviceId, timezoneOffset: lane.timezoneOffset, cookies: lane.cookies,
+            locale: lane.locale || DS_LOCALE,
+          });
+          const r = await auth.loginAndDecide({ ...creds, deviceId: lane.deviceId, hif: hifFor(lane).headers() });
+          if (r.token) {
+            registry.updateLane(id, {
+              token: r.token,
+              cookies: { ...(lane.cookies || {}), ...(r.cookies || {}) },
+              credentials: { ...(lane.credentials || {}), ...creds },
+            });
+            registry.reportSuccess(lane);
+          }
+          return sendJson(res, r.token ? 200 : 401, { ok: !!r.token, mode: r.mode, code: r.code, msg: r.msg });
+        }
+      }
+      return sendJson(res, 404, { error: { message: 'unknown admin route' } });
+    }
+
+    return sendJson(res, 404, { error: { message: 'not found: ' + path } });
+  } catch (e) {
+    if (!res.headersSent) sendJson(res, 500, { error: { message: String(e) } });
+  }
+});
+
+server.listen(PORT, () => console.log(`api_server listening on :${PORT}`));
+
+module.exports = { server, ensureRegistry, registry };

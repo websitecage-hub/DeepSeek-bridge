@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: deepseek-web-bridge
+    runtime: docker
+    plan: free
+    region: singapore            # closest to the account's region (Asia)
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: SIDECAR_PROFILE
+        value: chrome_android
+      - key: DEEPSEEK_TOKEN
+        sync: false              # paste the live userToken
+      - key: DEEPSEEK_DEVICE_ID
+        sync: false              # the x-device-id UUID from the capture
+      - key: DEEPSEEK_COOKIES
+        sync: false              # optional: aws-waf-token / ds_session_id / cf_clearance (k=v; k=v)
+      - key: DEEPSEEK_LOCALE
+        value: en_IN             # match the account's x-client-locale
+      - key: DEEPSEEK_TZ_OFFSET
+        value: "19800"           # +5:30, matches the captured device
+      # --- egress: automatically picks a sticky residential proxy from the pool
+      - key: DS_PROXY_COUNTRY
+        value: "in"              # match the account's country
+      - key: PROXY_AUTOREFRESH
+        value: "1"
+      - key: PROXY_REFRESH_MIN
+        value: "20"
+      # --- durable identity: registry rehydrates across Render restarts ---
+      # Set both to use a private Gist (tokenstore auto-detects gist when set);
+      # leave blank to keep the local file (fine for a single always-warm box).
+      - key: GIST_ID
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false              # gist scope
+      - key: GIST_FILE
+        value: ds_state.json
+      # --- autonomous re-login: refresh a dead token from stored credentials ---
+      - key: DSAUTH_AUTO
+        value: "1"
+      # Optional: a hand-picked residential proxy overrides the pool.
+      # Leave blank to let the pool choose.
+      - key: DS_PROXY
+        sync: false
+      - key: API_KEY
+        sync: false              # optional bearer for the public endpoint
