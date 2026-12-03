@@ -512,10 +512,13 @@ const server = http.createServer(async (req, res) => {
       await ensureRegistry();
       const lanes = registry.status();
       const acct = registry.pickLane();
-      const route = acct ? upstreamFor(acct) : null;
+      // Probe the first configured lane even when it is dead, so /healthz keeps
+      // explaining *why* (revoked token) instead of silently dropping `token`.
+      const probe = acct || (lanes.lanes[0] ? registry.getLane(lanes.lanes[0].id) : null);
+      const route = probe ? upstreamFor(probe) : null;
       return sendJson(res, 200, {
         ok: true, provider: 'deepseek-web', ds_base: DS_BASE,
-        sidecar: SIDECAR, has_account: !!acct, token: await tokenStatus(acct), sessions: sessions.size,
+        sidecar: SIDECAR, has_account: !!acct, token: await tokenStatus(probe), sessions: sessions.size,
         lanes,
         proxy_country: PROXY_COUNTRY,
         egress: route ? `${route.host}:${route.port}` : 'direct',
