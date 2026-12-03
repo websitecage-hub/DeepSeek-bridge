@@ -151,6 +151,29 @@ async function pickAccount() {
 }
 
 /**
+ * Token liveness for /healthz. GET /users/current is the cheapest definitive
+ * probe: code 0 = alive, 40003 = revoked/expired, 40002 = no token sent.
+ * Cached for 60s so a health poller cannot hammer DeepSeek.
+ */
+let TOKEN_CHECK = { at: 0, id: null, data: null };
+async function tokenStatus(acct) {
+  if (!acct) return null;
+  if (TOKEN_CHECK.id === acct.id && Date.now() - TOKEN_CHECK.at < 60_000) return TOKEN_CHECK.data;
+  let data;
+  try {
+    const r = await clientFor(acct).whoami();
+    const code = r.json && r.json.code;
+    data = code === 0
+      ? { valid: true, code: 0 }
+      : { valid: false, code: code != null ? code : null, msg: (r.json && r.json.msg) || String(r.text || '').slice(0, 80) };
+  } catch (e) {
+    data = { valid: false, error: String((e && e.message) || e).slice(0, 140) };
+  }
+  TOKEN_CHECK = { at: Date.now(), id: acct.id, data };
+  return data;
+}
+
+/**
  * Resolve the egress for an account: an explicit DS_PROXY wins; otherwise a
  * sticky, country-matched residential proxy from the pool, cached for a while.
  * Returns null (direct from Render) only if no clean proxy is available.
@@ -228,6 +251,22 @@ function sendJson(res, code, obj) {
   const b = JSON.stringify(obj);
   res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b) });
   res.end(b);
+}
+
+/**
+ * Turn an upstream failure into an HTTP status the caller can act on:
+ * 401 = token dead (needs a new DEEPSEEK_TOKEN), 502 = anything else.
+ */
+function upstreamError(e) {
+  const name = (e && e.name) || '';
+  const msg = String((e && e.message) || e);
+  if (name === 'TokenInvalid' || /40003/.test(msg)) {
+    return { status: 401, body: { error: { message: msg, type: 'invalid_token', code: 'token_revoked' } } };
+  }
+  if (name === 'ChallengeRequired' || /challenge|hcaptcha|captcha/i.test(msg)) {
+    return { status: 502, body: { error: { message: msg, type: 'captcha_required', code: 'challenge_required' } } };
+  }
+  return { status: 502, body: { error: { message: msg, type: 'upstream_error' } } };
 }
 function readBody(req) {
   return new Promise((resolve) => {
@@ -332,9 +371,10 @@ async function handleChat(req, res) {
     res.end();
   } catch (e) {
     if (acct) registry.reportFailure(acct, e);
-    const code = e && e.status === 429 ? 429 : 502;
-    if (!res.headersSent) sendJson(res, code, { error: { message: String(e && e.message || e), type: 'upstream_error' } });
-    else res.end();
+    if (!res.headersSent) {
+      const { status, body } = upstreamError(e);
+      sendJson(res, e && e.status === 429 ? 429 : status, body);
+    } else res.end();
   }
 }
 
@@ -389,8 +429,10 @@ async function handleMessages(req, res) {
     res.end();
   } catch (e) {
     if (acct) registry.reportFailure(acct, e);
-    if (!res.headersSent) sendJson(res, 502, { type: 'error', error: { type: 'api_error', message: String(e && e.message || e) } });
-    else res.end();
+    if (!res.headersSent) {
+      const { status, body } = upstreamError(e);
+      sendJson(res, status, { type: 'error', error: { type: 'api_error', message: body.error.message } });
+    } else res.end();
   }
 }
 
@@ -453,7 +495,7 @@ const server = http.createServer(async (req, res) => {
       const route = acct ? upstreamFor(acct) : null;
       return sendJson(res, 200, {
         ok: true, provider: 'deepseek-web', ds_base: DS_BASE,
-        sidecar: SIDECAR, has_account: !!acct, sessions: sessions.size,
+        sidecar: SIDECAR, has_account: !!acct, token: await tokenStatus(acct), sessions: sessions.size,
         lanes,
         proxy_country: PROXY_COUNTRY,
         egress: route ? `${route.host}:${route.port}` : 'direct',
