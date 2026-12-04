@@ -177,7 +177,9 @@ async function tokenStatus(acct) {
       : { valid: false, code: code != null ? code : null, msg: (r.json && r.json.msg) || String(r.text || '').slice(0, 80) };
   })();
   try {
-    // Render's health check must never wait on a slow proxy handshake.
+    // Render's health check must never wait on a slow proxy handshake. The
+    // probe keeps running in the background and updates the cache when it lands.
+    work.then((d) => { TOKEN_CHECK = { at: Date.now(), id: acct.id, data: d }; }).catch(() => {});
     data = await Promise.race([
       work,
       new Promise((resolve) => setTimeout(() => resolve(TOKEN_CHECK.data || { valid: null, pending: true }), 2500).unref()),
