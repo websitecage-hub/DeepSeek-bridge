@@ -448,73 +448,50 @@ function fallbackPayload(body, anthropic) {
 }
 
 /**
- * POST to the fallback provider. Pollinations' free tier is capped per IP, and
- * Render's datacenter IP is shared by everyone, so the request is sent through
- * a residential exit from the farm whenever one is available.
+ * POST to the fallback provider, racing several routes at once: the instance's
+ * own egress plus a few residential exits. Free tiers cap per IP, so a request
+ * that is rate-limited on one route is usually served by another; the first
+ * success wins and the rest are ignored.
  */
 async function fallbackRaw(url, payload, headers) {
   const body = JSON.stringify(payload);
+  const routes = [];
+
+  routes.push(fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS) })
+    .then(async (r) => ({ ok: r.ok, status: r.status, text: await r.text().catch(() => '') }))
+    .catch(() => null));
+
+  const fanout = Number(process.env.FALLBACK_FANOUT || 3);
   if (process.env.FALLBACK_PROXY !== '0') {
-    const entry = farm.pick('fallback#' + Math.floor(Math.random() * 100000));
-    if (entry) {
-      try {
-        const r = await httpRequest({
-          method: 'POST', url, headers, body,
-          upstream: { host: entry.host, port: entry.port },
-          timeout: FALLBACK_TIMEOUT_MS,
-        });
-        if (r.status >= 200 && r.status < 300) return { ok: true, status: r.status, text: r.text };
-        return { ok: false, status: r.status, text: r.text };
-      } catch { /* exit died mid-request -> direct */ }
+    for (let i = 0; i < fanout; i++) {
+      const entry = farm.pick('fallback#' + i + '#' + Math.floor(Math.random() * 1e6));
+      if (!entry) break;
+      routes.push(httpRequest({
+        method: 'POST', url, headers, body,
+        upstream: { host: entry.host, port: entry.port },
+        timeout: FALLBACK_TIMEOUT_MS,
+      })
+        .then((r) => ({ ok: r.status >= 200 && r.status < 300, status: r.status, text: r.text }))
+        .catch(() => null));
     }
   }
-  const r = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS) });
-  return { ok: r.ok, status: r.status, text: await r.text().catch(() => '') };
-}
 
-/**
- * Stream the fallback provider straight through, rewriting its chunk shape to
- * the OpenAI one the bridge promises (model name, `reasoning` ->
- * `reasoning_content`). Returns false when the provider refuses, so the caller
- * can retry buffered through a residential exit.
- */
-async function fallbackStreamDirect(body, res, model) {
-  const headers = { 'content-type': 'application/json' };
-  if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
-  const payload = { ...fallbackPayload(body, false), stream: true };
-  const r = await fetch(FALLBACK_URL, {
-    method: 'POST', headers, body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS),
+  return await new Promise((resolve) => {
+    let pending = routes.length;
+    let settled = false;
+    let last = null;
+    for (const route of routes) {
+      route.then((r) => {
+        if (settled) return;
+        if (r && r.ok) { settled = true; resolve(r); return; }
+        if (r) last = r;
+        if (--pending === 0 && !settled) resolve(last || { ok: false, status: 0, text: 'no fallback route answered' });
+      }).catch(() => {
+        if (settled) return;
+        if (--pending === 0 && !settled) resolve(last || { ok: false, status: 0, text: 'no fallback route answered' });
+      });
+    }
   });
-  if (!r.ok || !r.body) { try { await r.text(); } catch {} return false; }
-
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-  const dec = new TextDecoder();
-  let buf = '';
-  for await (const chunk of r.body) {
-    buf += dec.decode(chunk, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, idx).replace(/\r$/, '');
-      buf = buf.slice(idx + 1);
-      if (!line.startsWith('data:')) { if (line.trim()) res.write(line + '\n'); continue; }
-      const data = line.slice(5).trim();
-      if (data === '[DONE]') { res.write('data: [DONE]\n\n'); continue; }
-      let j;
-      try { j = JSON.parse(data); } catch { continue; }
-      j.model = model;
-      for (const c of j.choices || []) {
-        const d = c && c.delta;
-        if (d && d.reasoning != null && d.reasoning_content == null) {
-          d.reasoning_content = d.reasoning;
-          delete d.reasoning;
-        }
-      }
-      res.write(`data: ${JSON.stringify(j)}\n\n`);
-    }
-  }
-  res.end();
-  return true;
 }
 
 async function fallbackChat(body, res, anthropic = false) {
