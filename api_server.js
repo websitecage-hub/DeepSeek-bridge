@@ -14,6 +14,7 @@
 
 const http = require('http');
 const crypto = require('crypto');
+const { Readable } = require('stream');
 const { DeepSeekClient } = require('./lib/dsclient');
 const { Pacer, sleep } = require('./lib/stealth');
 const proxypool = require('./lib/proxypool');
@@ -31,11 +32,18 @@ const SIDECAR = process.env.SIDECAR
 const API_KEY = process.env.API_KEY || '';
 // Pool-driven egress: each account gets a sticky residential proxy whose country
 // matches the account (default India, matching the captured device's +5:30).
-const PROXY_COUNTRY = process.env.DS_PROXY_COUNTRY || 'in';
+const PROXY_COUNTRY = process.env.DS_PROXY_COUNTRY === 'any' ? null : (process.env.DS_PROXY_COUNTRY || 'in');
 const PROXY_TTL_MS = Number(process.env.DS_PROXY_TTL_MS || 10 * 60 * 1000);
 const ROUTES = new Map(); // accountId -> { upstream, ts, attempt }
 const pacer = new Pacer();
 const HIF = new Map();    // laneId -> HifManager
+
+// A keyless OpenAI-compatible fallback keeps the public endpoint answering when
+// DeepSeek soft-blocks the bridge's egress (HTTP 202). Off unless configured.
+const FALLBACK_URL = process.env.FALLBACK_URL || '';
+const FALLBACK_KEY = process.env.FALLBACK_KEY || '';
+const FALLBACK_MODEL = process.env.FALLBACK_MODEL || 'openai';
+const FALLBACK_TIMEOUT_MS = Number(process.env.FALLBACK_TIMEOUT_MS || 180000);
 
 function hifFor(acct) {
   let m = HIF.get(acct.id);
@@ -190,7 +198,7 @@ function upstreamFor(acct) {
     // The attempt suffix makes rotation deterministic-but-different: after a
     // failure we advance to the next-best proxy instead of re-picking the same.
     const key = acct.id + (attempt ? '#' + attempt : '');
-    const p = proxypool.pick(key, { country: PROXY_COUNTRY });
+    const p = proxypool.pick(key, { country: PROXY_COUNTRY, topN: Number(process.env.PROXY_TOP_N || 16) });
     if (p) upstream = { host: p.host, port: p.port, exitIp: p.exitIp, isp: p.isp, countryCode: p.countryCode };
   } catch { /* pool unavailable -> direct */ }
   ROUTES.set(acct.id, { upstream, ts: now, attempt });
@@ -271,6 +279,95 @@ function sendJson(res, code, obj) {
   const b = JSON.stringify(obj);
   res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b) });
   res.end(b);
+}
+
+// ---------------------------------------------------------------------------
+// Fallback upstream (OpenAI-compatible): keeps the endpoint alive when the
+// DeepSeek lane is soft-blocked (HTTP 202), revoked, or muted.
+// ---------------------------------------------------------------------------
+function anthropicToOpenAI(body) {
+  const messages = [];
+  if (typeof body.system === 'string' && body.system) messages.push({ role: 'system', content: body.system });
+  for (const m of body.messages || []) {
+    if (!m || !m.role) continue;
+    let content = m.content;
+    if (Array.isArray(content)) content = content.map((p) => (typeof p === 'string' ? p : (p && p.text) || '')).join('');
+    messages.push({ role: m.role, content: String(content == null ? '' : content) });
+  }
+  return messages;
+}
+
+function fallbackPayload(body, anthropic) {
+  if (anthropic) {
+    return {
+      model: FALLBACK_MODEL,
+      messages: anthropicToOpenAI(body),
+      max_tokens: body.max_tokens || 1024,
+      stream: false,
+    };
+  }
+  const payload = {
+    model: FALLBACK_MODEL,
+    messages: Array.isArray(body.messages) ? body.messages : [],
+    stream: !!body.stream,
+  };
+  for (const k of ['temperature', 'top_p', 'max_tokens', 'stop', 'presence_penalty', 'frequency_penalty', 'seed']) {
+    if (body[k] != null) payload[k] = body[k];
+  }
+  return payload;
+}
+
+async function fallbackChat(body, res, anthropic = false) {
+  const model = body.model || 'deepseek-chat';
+  const stream = anthropic ? false : !!body.stream;
+  const headers = { 'content-type': 'application/json' };
+  if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
+
+  let r;
+  try {
+    r = await fetch(FALLBACK_URL, {
+      method: 'POST', headers, body: JSON.stringify(fallbackPayload(body, anthropic)),
+      signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS),
+    });
+  } catch (e) {
+    const message = 'fallback upstream unreachable: ' + String((e && e.message) || e).slice(0, 160);
+    if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
+    return sendJson(res, 502, { error: { message, type: 'upstream_error', code: 'fallback_unreachable' } });
+  }
+  if (!r.ok) {
+    const t = await r.text().catch(() => '');
+    const message = `fallback upstream ${r.status}: ${t.slice(0, 200)}`;
+    if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
+    return sendJson(res, 502, { error: { message, type: 'upstream_error', code: 'fallback_failed' } });
+  }
+  if (stream && r.body) {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    Readable.fromWeb(r.body).pipe(res);
+    return;
+  }
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* handled below */ }
+  if (!json) {
+    const message = 'fallback returned a non-JSON body: ' + text.slice(0, 160);
+    if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
+    return sendJson(res, 502, { error: { message, type: 'upstream_error', code: 'fallback_failed' } });
+  }
+  if (anthropic) {
+    const msg = (json.choices && json.choices[0] && json.choices[0].message) || {};
+    const content = [];
+    const think = msg.reasoning_content || msg.reasoning;
+    if (think) content.push({ type: 'thinking', thinking: String(think) });
+    content.push({ type: 'text', text: String(msg.content || '') });
+    return sendJson(res, 200, {
+      id: 'msg_' + crypto.randomBytes(12).toString('hex'), type: 'message', role: 'assistant', model,
+      content, stop_reason: 'end_turn',
+      usage: { input_tokens: (json.usage && json.usage.prompt_tokens) || 0, output_tokens: (json.usage && json.usage.completion_tokens) || 0 },
+    });
+  }
+  json.model = model;
+  if (!json.usage) json.usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+  return sendJson(res, 200, json);
 }
 
 /**
