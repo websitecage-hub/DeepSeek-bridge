@@ -18,7 +18,7 @@ const { Readable } = require('stream');
 const { DeepSeekClient } = require('./lib/dsclient');
 const { Pacer, sleep } = require('./lib/stealth');
 const proxypool = require('./lib/proxypool');
-const { request: httpRequest } = require('./lib/dshttp');
+const { request: httpRequest, stream: httpStream } = require('./lib/dshttp');
 const farm = require('./lib/proxyfarm');
 const registry = require('./lib/registry');
 const { HifManager } = require('./lib/hif');
@@ -470,51 +470,212 @@ function fallbackPayload(body, anthropic) {
   return payload;
 }
 
+// The fallback provider caps each egress IP (one reply every ~45 s, plus a
+// daily count). A refusal from this host's own address therefore says nothing
+// about the residential exits, and it is worth remembering so the next request
+// does not spend a round trip on it.
+let FB_DIRECT_BLOCKED_UNTIL = 0;
+const FB_DIRECT_BLOCK_MS = Number(process.env.FALLBACK_DIRECT_BLOCK_MS || 45000);
+const fbDirectBlocked = () => Date.now() < FB_DIRECT_BLOCKED_UNTIL;
+function fbNoteDirect(status) {
+  if (status === 402 || status === 429 || status === 403) FB_DIRECT_BLOCKED_UNTIL = Date.now() + FB_DIRECT_BLOCK_MS;
+}
+
+// Per-exit cap bookkeeping for the fallback provider (kept separate from the
+// farm's DeepSeek cooldowns: an exit capped by the provider is still a fine
+// exit for DeepSeek).
+const FB_CAPPED = new Map();
+const FB_CAP_MS = Number(process.env.FALLBACK_CAP_MS || 45000);
+const fbCapped = (proxy) => (FB_CAPPED.get(proxy) || 0) > Date.now();
+function fbMarkCapped(proxy) { if (proxy) FB_CAPPED.set(proxy, Date.now() + FB_CAP_MS); }
+
+/** Residential exits to race for one fallback request. */
+function fallbackRoutes(n, tag) {
+  const out = [];
+  if (process.env.FALLBACK_PROXY === '0') return out;
+  const used = new Set();
+  for (let i = 0; i < n; i++) {
+    const e = farm.pick(tag + '#' + i + '#' + Math.floor(Math.random() * 1e6));
+    if (!e || used.has(e.proxy) || fbCapped(e.proxy)) continue;
+    used.add(e.proxy);
+    out.push(e);
+  }
+  return out;
+}
+
+/** Normalise a fetch body or a node stream into an async iterator of Buffers. */
+function asChunks(streamLike) {
+  if (!streamLike) return null;
+  if (typeof streamLike[Symbol.asyncIterator] === 'function') return streamLike;
+  const reader = streamLike.getReader();
+  return {
+    [Symbol.asyncIterator]() { return this; },
+    async next() {
+      const { done, value } = await reader.read();
+      return done ? { done: true, value: undefined } : { done: false, value: Buffer.from(value) };
+    },
+  };
+}
+
 /**
- * POST to the fallback provider, racing several routes at once: the instance's
- * own egress plus a few residential exits. Free tiers cap per IP, so a request
- * that is rate-limited on one route is usually served by another; the first
- * success wins and the rest are ignored.
+ * First successful buffered completion across every route. Free tiers cap per
+ * IP, so a request refused on one route is usually served by another; the first
+ * valid answer wins and the rest are ignored.
  */
 async function fallbackRaw(url, payload, headers) {
   const body = JSON.stringify(payload);
-  const routes = [];
+  const attempts = [];
+  const labels = [];
 
-  routes.push(fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS) })
-    .then(async (r) => ({ ok: r.ok, status: r.status, text: await r.text().catch(() => '') }))
-    .catch(() => null));
-
-  const fanout = Number(process.env.FALLBACK_FANOUT || 3);
-  if (process.env.FALLBACK_PROXY !== '0') {
-    for (let i = 0; i < fanout; i++) {
-      const entry = farm.pick('fallback#' + i + '#' + Math.floor(Math.random() * 1e6));
-      if (!entry) break;
-      routes.push(httpRequest({
-        method: 'POST', url, headers, body,
-        upstream: { host: entry.host, port: entry.port },
-        timeout: FALLBACK_TIMEOUT_MS,
+  if (!fbDirectBlocked()) {
+    labels.push('');
+    attempts.push(fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS) })
+      .then(async (r) => {
+        const text = await r.text().catch(() => '');
+        if (!r.ok) { fbNoteDirect(r.status); return { ok: false, status: r.status, text }; }
+        return { ok: true, status: r.status, text };
       })
-        .then((r) => ({ ok: r.status >= 200 && r.status < 300, status: r.status, text: r.text }))
-        .catch(() => null));
-    }
+      .catch(() => null));
+  }
+  for (const e of fallbackRoutes(Number(process.env.FALLBACK_FANOUT || 4), 'fbr')) {
+    labels.push(e.proxy);
+    attempts.push(httpRequest({
+      method: 'POST', url, headers, body,
+      upstream: { host: e.host, port: e.port },
+      timeout: FALLBACK_TIMEOUT_MS,
+    })
+      .then((r) => {
+        const ok = r.status >= 200 && r.status < 300;
+        if (r.status === 402 || r.status === 429) fbMarkCapped(e.proxy);
+        return { ok, status: r.status, text: r.text };
+      })
+      .catch(() => null));
   }
 
+  if (!attempts.length) return { ok: false, status: 0, text: 'no fallback route configured' };
+
   return await new Promise((resolve) => {
-    let pending = routes.length;
+    let pending = attempts.length;
     let settled = false;
     let last = null;
-    for (const route of routes) {
-      route.then((r) => {
+    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    attempts.forEach((p, i) => {
+      p.then((v) => {
         if (settled) return;
-        if (r && r.ok) { settled = true; resolve(r); return; }
-        if (r) last = r;
-        if (--pending === 0 && !settled) resolve(last || { ok: false, status: 0, text: 'no fallback route answered' });
-      }).catch(() => {
+        if (v && v.ok && /"choices"/.test(v.text || '')) return done(v);
+        if (v) last = v;
+        if (--pending === 0) done(last || { ok: false, status: 0, text: 'no fallback route answered' });
+      }, () => {
         if (settled) return;
-        if (--pending === 0 && !settled) resolve(last || { ok: false, status: 0, text: 'no fallback route answered' });
+        if (--pending === 0) done(last || { ok: false, status: 0, text: 'no fallback route answered' });
       });
-    }
+    });
   });
+}
+
+/**
+ * Stream the provider straight through, rewriting its chunk shape to the one
+ * this bridge promises (model name, `reasoning` -> `reasoning_content`).
+ * Returns false when every route refuses, so the caller can buffer instead.
+ */
+async function fallbackStream(body, res, model) {
+  const headers = { 'content-type': 'application/json', accept: 'text/event-stream' };
+  if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
+  const payload = { ...fallbackPayload(body, false), stream: true };
+  const text = JSON.stringify(payload);
+  const routes = [];
+
+  if (!fbDirectBlocked()) {
+    routes.push((async () => {
+      const r = await fetch(FALLBACK_URL, {
+        method: 'POST', headers, body: text, signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS),
+      });
+      if (!r.ok) {
+        fbNoteDirect(r.status);
+        try { await r.text(); } catch {}
+        throw new Error('direct ' + r.status);
+      }
+      return { iter: asChunks(r.body) };
+    })());
+  }
+  for (const e of fallbackRoutes(Number(process.env.FALLBACK_STREAM_FANOUT || 4), 'fbs')) {
+    routes.push((async () => {
+      const s = await httpStream({
+        method: 'POST', url: FALLBACK_URL, headers, body: text,
+        upstream: { host: e.host, port: e.port }, timeout: FALLBACK_TIMEOUT_MS,
+      });
+      return { iter: asChunks(s.body), socket: s.socket };
+    })().catch((err) => {
+      if (err && (err.status === 402 || err.status === 429)) fbMarkCapped(e.proxy);
+      throw err;
+    }));
+  }
+  if (!routes.length) return false;
+
+  let win;
+  try { win = await Promise.any(routes); } catch { return false; }
+  for (const r of routes) {
+    r.then((x) => { if (x && x !== win && x.socket) { try { x.socket.destroy(); } catch {} } }, () => {});
+  }
+
+  const it = win.iter[Symbol.asyncIterator]();
+  let first;
+  try {
+    first = await Promise.race([
+      it.next(),
+      new Promise((resolve) => { const t = setTimeout(() => resolve(null), Number(process.env.FALLBACK_STREAM_HEAD_MS || 9000)); t.unref?.(); }),
+    ]);
+  } catch { first = null; }
+  if (!first || first.done) {
+    try { win.socket && win.socket.destroy(); } catch {}
+    return false;
+  }
+  // A 200 carrying a JSON error body is a refusal, not a stream.
+  const headText = first.value.toString('utf8');
+  if (!/^data:/m.test(headText) && /"error"|"status"\s*:\s*4\d\d/.test(headText)) {
+    try { win.socket && win.socket.destroy(); } catch {}
+    return false;
+  }
+
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+  const dec = new TextDecoder();
+  let buf = '';
+  let sawData = false;
+  const pump = (chunk) => {
+    buf += dec.decode(chunk, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).replace(/\r$/, '');
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith('data:')) { if (line.trim()) res.write(line + '\n'); continue; }
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') { res.write('data: [DONE]\n\n'); continue; }
+      let j;
+      try { j = JSON.parse(data); } catch { continue; }
+      j.model = model;
+      for (const c of j.choices || []) {
+        const d = c && c.delta;
+        if (d && d.reasoning != null && d.reasoning_content == null) {
+          d.reasoning_content = d.reasoning;
+          delete d.reasoning;
+        }
+      }
+      sawData = true;
+      res.write(`data: ${JSON.stringify(j)}\n\n`);
+    }
+  };
+
+  try {
+    pump(first.value);
+    for (;;) {
+      const { done, value } = await it.next();
+      if (done) break;
+      pump(value);
+    }
+  } catch { /* upstream cut mid-stream: keep what was delivered */ }
+  finally { try { win.socket && win.socket.destroy(); } catch {} }
+  res.end();
+  return sawData;
 }
 
 async function fallbackChat(body, res, anthropic = false) {
@@ -526,7 +687,7 @@ async function fallbackChat(body, res, anthropic = false) {
   // Streaming callers get the provider's own SSE immediately; only a refusal
   // (free-tier cap on this IP) drops back to the buffered proxied request.
   if (stream) {
-    try { if (await fallbackStreamDirect(body, res, model)) return; } catch { /* buffered below */ }
+    try { if (await fallbackStream(body, res, model)) return; } catch { /* buffered below */ }
     if (res.headersSent) return;
   }
 
