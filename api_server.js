@@ -18,6 +18,7 @@ const { Readable } = require('stream');
 const { DeepSeekClient } = require('./lib/dsclient');
 const { Pacer, sleep } = require('./lib/stealth');
 const proxypool = require('./lib/proxypool');
+const farm = require('./lib/proxyfarm');
 const registry = require('./lib/registry');
 const { HifManager } = require('./lib/hif');
 const { DeepSeekAuth } = require('./lib/dsauth');
@@ -195,18 +196,26 @@ function upstreamFor(acct) {
   const attempt = r ? r.attempt : 0;
   let upstream = null;
   try {
-    // The attempt suffix makes rotation deterministic-but-different: after a
-    // failure we advance to the next-best proxy instead of re-picking the same.
+    // The farm already excludes datacenter exits and proxies that DeepSeek
+    // refused. No verified residential exit -> null, and the caller uses the
+    // fallback provider instead of leaking the Render IP.
     const key = acct.id + (attempt ? '#' + attempt : '');
-    const p = proxypool.pick(key, { country: PROXY_COUNTRY, topN: Number(process.env.PROXY_TOP_N || 16) });
-    if (p) upstream = { host: p.host, port: p.port, exitIp: p.exitIp, isp: p.isp, countryCode: p.countryCode };
-  } catch { /* pool unavailable -> direct */ }
+    const p = farm.pick(key);
+    if (p) upstream = { host: p.host, port: p.port, exitIp: p.exitIp, isp: p.isp, countryCode: p.countryCode, proxy: p.proxy };
+  } catch { /* farm unavailable -> fallback */ }
   ROUTES.set(acct.id, { upstream, ts: now, attempt });
   return upstream;
 }
 function rotateProxy(acct) {
   const r = ROUTES.get(acct.id);
+  if (r && r.upstream && r.upstream.proxy) farm.markFailure(r.upstream.proxy);
   ROUTES.set(acct.id, { upstream: null, ts: 0, attempt: (r ? r.attempt : 0) + 1 });
+}
+/** Record a successful turn on both the lane and the exit proxy. */
+function laneSuccess(acct) {
+  registry.reportSuccess(acct);
+  const r = ROUTES.get(acct.id);
+  if (r && r.upstream && r.upstream.proxy) farm.markSuccess(r.upstream.proxy);
 }
 
 function clientFor(acct) {
@@ -557,7 +566,10 @@ async function handleChat(req, res) {
   if (!authed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
   const body = await readBody(req);
   const acct = await pickAccount();
-  if (!acct) return noLane(res);
+  if (!acct) {
+    if (FALLBACK_URL) return fallbackChat(body, res);
+    return noLane(res);
+  }
 
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
@@ -570,7 +582,7 @@ async function handleChat(req, res) {
   try {
     const { deltas: result, prompt } = await pacer.run(acct.id, () => withRetry(acct, () =>
       runTurn(acct, key, { messages, opts })));
-    registry.reportSuccess(acct);
+    laneSuccess(acct);
     persistHif(acct);
 
     if (!stream) {
@@ -601,6 +613,10 @@ async function handleChat(req, res) {
     res.end();
   } catch (e) {
     if (acct) registry.reportFailure(acct, e);
+    if (FALLBACK_URL && !res.headersSent) {
+      console.error('[api] DeepSeek lane failed (' + String((e && e.message) || e).slice(0, 120) + '); using fallback');
+      return fallbackChat(body, res);
+    }
     if (!res.headersSent) {
       const { status, body } = upstreamError(e);
       sendJson(res, e && e.status === 429 ? 429 : status, body);
@@ -615,7 +631,10 @@ async function handleMessages(req, res) {
   if (!authed(req)) return sendJson(res, 401, { type: 'error', error: { type: 'authentication_error', message: 'unauthorized' } });
   const body = await readBody(req);
   const acct = await pickAccount();
-  if (!acct) return noLane(res, true);
+  if (!acct) {
+    if (FALLBACK_URL) return fallbackChat(body, res, true);
+    return noLane(res, true);
+  }
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
   const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -626,7 +645,7 @@ async function handleMessages(req, res) {
   try {
     const { deltas: result, prompt } = await pacer.run(acct.id, () => withRetry(acct, () =>
       runTurn(acct, key, { messages, systemText, opts })));
-    registry.reportSuccess(acct);
+    laneSuccess(acct);
     persistHif(acct);
     let text = ''; let think = '';
     for (const d of result) { if (d.content) text += d.content; if (d.reasoning) think += d.reasoning; }
@@ -649,6 +668,10 @@ async function handleMessages(req, res) {
     res.end();
   } catch (e) {
     if (acct) registry.reportFailure(acct, e);
+    if (FALLBACK_URL && !res.headersSent) {
+      console.error('[api] DeepSeek lane failed (' + String((e && e.message) || e).slice(0, 120) + '); using fallback');
+      return fallbackChat(body, res, true);
+    }
     if (!res.headersSent) {
       const { status, body } = upstreamError(e);
       sendJson(res, status, { type: 'error', error: { type: 'api_error', message: body.error.message } });
@@ -720,6 +743,8 @@ const server = http.createServer(async (req, res) => {
         ok: true, provider: 'deepseek-web', ds_base: DS_BASE,
         sidecar: SIDECAR, has_account: !!acct, token: await tokenStatus(probe), sessions: sessions.size,
         lanes,
+        farm: farm.status(),
+        fallback: FALLBACK_URL ? { enabled: true, model: FALLBACK_MODEL } : { enabled: false },
         proxy_country: PROXY_COUNTRY,
         egress: route ? `${route.host}:${route.port}` : 'direct',
         egress_isp: route ? route.isp || null : null,
@@ -853,6 +878,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`api_server listening on :${PORT}`));
+server.listen(PORT, () => {
+  console.log(`api_server listening on :${PORT}`);
+  farm.start();
+});
 
 module.exports = { server, ensureRegistry, registry };

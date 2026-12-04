@@ -22,11 +22,20 @@ services:
         value: "19800"           # +5:30, matches the captured device
       # --- egress: automatically picks a sticky residential proxy from the pool
       - key: DS_PROXY_COUNTRY
-        value: "in"              # match the account's country
-      - key: PROXY_AUTOREFRESH
-        value: "1"
+        value: "any"             # residential farm spans countries; never direct
       - key: PROXY_REFRESH_MIN
         value: "20"
+      - key: PROXY_SCRAPE_LIMIT
+        value: "400"
+      - key: PROXY_SCRAPE_CONCURRENCY
+        value: "24"
+      - key: PROXY_FARM_TOP
+        value: "8"
+      # --- keyless fallback so the endpoint answers during a 202 soft-block ---
+      - key: FALLBACK_URL
+        value: "https://text.pollinations.ai/openai"
+      - key: FALLBACK_MODEL
+        value: "openai"
       # --- durable identity: registry rehydrates across Render restarts ---
       # Set both to use a private Gist (tokenstore auto-detects gist when set);
       # leave blank to keep the local file (fine for a single always-warm box).
