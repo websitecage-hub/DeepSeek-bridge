@@ -169,12 +169,19 @@ async function tokenStatus(acct) {
   if (!acct) return null;
   if (TOKEN_CHECK.id === acct.id && Date.now() - TOKEN_CHECK.at < 60_000) return TOKEN_CHECK.data;
   let data;
-  try {
+  const work = (async () => {
     const r = await clientFor(acct).whoami();
     const code = r.json && r.json.code;
-    data = code === 0
+    return code === 0
       ? { valid: true, code: 0 }
       : { valid: false, code: code != null ? code : null, msg: (r.json && r.json.msg) || String(r.text || '').slice(0, 80) };
+  })();
+  try {
+    // Render's health check must never wait on a slow proxy handshake.
+    data = await Promise.race([
+      work,
+      new Promise((resolve) => setTimeout(() => resolve(TOKEN_CHECK.data || { valid: null, pending: true }), 2500).unref()),
+    ]);
   } catch (e) {
     data = { valid: false, error: String((e && e.message) || e).slice(0, 140) };
   }

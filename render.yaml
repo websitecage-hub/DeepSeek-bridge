@@ -26,9 +26,11 @@ services:
       - key: PROXY_REFRESH_MIN
         value: "20"
       - key: PROXY_SCRAPE_LIMIT
-        value: "400"
+        value: "120"
       - key: PROXY_SCRAPE_CONCURRENCY
-        value: "24"
+        value: "8"
+      - key: PROXY_VERIFY_CONCURRENCY
+        value: "6"
       - key: PROXY_FARM_TOP
         value: "8"
       # --- keyless fallback so the endpoint answers during a 202 soft-block ---
