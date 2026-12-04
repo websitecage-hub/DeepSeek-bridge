@@ -15,7 +15,7 @@
 const http = require('http');
 const crypto = require('crypto');
 const { DeepSeekClient } = require('./lib/dsclient');
-const { Pacer } = require('./lib/stealth');
+const { Pacer, sleep } = require('./lib/stealth');
 const proxypool = require('./lib/proxypool');
 const registry = require('./lib/registry');
 const { HifManager } = require('./lib/hif');
@@ -211,26 +211,33 @@ function clientFor(acct) {
   });
 }
 
-/** Run a lane operation, rotating the proxy and retrying once on transport failure. */
+/** Run a lane operation, retrying transport failures with backoff. */
 async function withRetry(acct, fn) {
-  try {
-    return await fn();
-  } catch (e) {
-    if (isTransportError(e)) {
-      console.error(`[api] lane transport error (${e.message}); rotating proxy and retrying`);
-      rotateProxy(acct);
+  const attempts = Number(process.env.LANE_TRANSPORT_ATTEMPTS || 3);
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
       return await fn();
-    }
-    // A dead token can be refreshed from stored credentials without a human.
-    if (process.env.DSAUTH_AUTO === '1' && acct && acct.credentials) {
-      const c = registry.classify(e);
-      if (c.kind === 'dead') {
-        const r = await reloginLane(acct);
-        if (r && r.token) return await fn();
+    } catch (e) {
+      lastErr = e;
+      if (isTransportError(e) && i < attempts - 1) {
+        console.error(`[api] lane transport error (${e.message}); retry ${i + 1}/${attempts - 1} after backoff`);
+        rotateProxy(acct);
+        await sleep(400 * (i + 1) + Math.floor(Math.random() * 250));
+        continue;
       }
+      // A dead token can be refreshed from stored credentials without a human.
+      if (process.env.DSAUTH_AUTO === '1' && acct && acct.credentials) {
+        const c = registry.classify(e);
+        if (c.kind === 'dead') {
+          const r = await reloginLane(acct);
+          if (r && r.token) return await fn();
+        }
+      }
+      throw e;
     }
-    throw e;
   }
+  throw lastErr;
 }
 function isTransportError(e) {
   if (!e) return false;
