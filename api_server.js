@@ -238,10 +238,23 @@ function isTransportError(e) {
   return /timeout|ECONNRESET|ECONNREFUSED|socket|CONNECT|upstream|EPIPE|EAI_AGAIN|network/i.test(String(e.message || ''));
 }
 
-// conversationId -> { accountId, sessionId }
+// conversationId -> { accountId, sessionId, lastResponseId, history }
 const sessions = new Map();
+const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 5000);
+
+/**
+ * A session is reusable only when the caller names it. Anonymous callers get no
+ * shared session: the old `'anon'` key made every parallel request chain onto
+ * one DeepSeek conversation, so replies interleaved and some came back empty.
+ */
 function sessionKey(body) {
-  return body.conversation_id || body.session_id || body.user || 'anon';
+  return body.conversation_id || body.session_id || body.user || null;
+}
+function pruneSessions() {
+  if (sessions.size <= MAX_SESSIONS) return;
+  const drop = sessions.size - MAX_SESSIONS;
+  let i = 0;
+  for (const k of sessions.keys()) { sessions.delete(k); if (++i >= drop) break; }
 }
 
 // ---------------------------------------------------------------------------
@@ -262,6 +275,9 @@ function upstreamError(e) {
   const msg = String((e && e.message) || e);
   if (name === 'TokenInvalid' || /40003/.test(msg)) {
     return { status: 401, body: { error: { message: msg, type: 'invalid_token', code: 'token_revoked' } } };
+  }
+  if (name === 'EmptyCompletion') {
+    return { status: 502, body: { error: { message: msg, type: 'upstream_error', code: 'empty_completion' } } };
   }
   if (name === 'ChallengeRequired' || /challenge|hcaptcha|captcha/i.test(msg)) {
     return { status: 502, body: { error: { message: msg, type: 'captcha_required', code: 'challenge_required' } } };
@@ -304,15 +320,118 @@ function authed(req) {
 // ---------------------------------------------------------------------------
 // OpenAI chat
 // ---------------------------------------------------------------------------
-function lastUserPrompt(messages = []) {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m && m.role === 'user') {
-      if (typeof m.content === 'string') return m.content;
-      if (Array.isArray(m.content)) return m.content.map((p) => (typeof p === 'string' ? p : p.text || '')).join('');
-    }
+function contentText(m) {
+  if (!m) return '';
+  if (typeof m.content === 'string') return m.content;
+  if (Array.isArray(m.content)) {
+    return m.content.map((p) => (typeof p === 'string' ? p : (p && (p.text || p.content)) || '')).join('');
   }
   return '';
+}
+/** Last user message, used only as a fallback when a turn carries no new text. */
+function lastUserPrompt(messages = []) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i] && messages[i].role === 'user') return contentText(messages[i]);
+  }
+  return '';
+}
+/**
+ * Flatten the whole conversation into one DeepSeek prompt. The web API takes a
+ * single prompt per turn, so a stateless caller's history has to travel inside
+ * that prompt; dropping it (the old behaviour) made every turn amnesiac.
+ */
+function transcript(messages = [], systemText = '') {
+  const parts = [];
+  if (systemText) parts.push('[System]\n' + systemText);
+  for (const m of messages) {
+    const text = contentText(m).trim();
+    if (!text) continue;
+    const who = m.role === 'assistant' ? 'Assistant' : m.role === 'system' ? 'System' : 'User';
+    parts.push('[' + who + ']\n' + text);
+  }
+  return parts.join('\n\n');
+}
+function historyOf(messages = []) {
+  return messages.map((m) => ({ role: m.role, text: contentText(m) }));
+}
+function prefixMatches(messages, history) {
+  if (!Array.isArray(history) || !history.length) return false;
+  if (messages.length < history.length) return false;
+  for (let i = 0; i < history.length; i++) {
+    if (messages[i].role !== history[i].role || contentText(messages[i]) !== history[i].text) return false;
+  }
+  return true;
+}
+/** New user text after the already-sent prefix (the assistant echo is skipped). */
+function tailUserText(messages = [], from = 0) {
+  const out = [];
+  for (let i = from; i < messages.length; i++) {
+    if (messages[i] && messages[i].role === 'user') {
+      const t = contentText(messages[i]);
+      if (t) out.push(t);
+    }
+  }
+  return out.join('\n\n');
+}
+function estimateTokens(s) {
+  return s ? Math.max(1, Math.ceil(String(s).length / 4)) : 0;
+}
+
+class EmptyCompletion extends Error {
+  constructor() {
+    super('upstream returned an empty completion');
+    this.name = 'EmptyCompletion';
+    this.status = 502;
+  }
+}
+
+/**
+ * Run one turn on a lane.
+ *
+ * Named conversations (`conversation_id`/`session_id`/`user`) keep their DS
+ * session and chain `parent_message_id`, sending only the new user text.
+ * Anonymous callers get a private one-shot session seeded with the full
+ * transcript, so concurrent requests can never share or poison a conversation.
+ * An empty upstream stream is retried once on a fresh session.
+ */
+async function runTurn(acct, key, { messages, systemText = '', opts }) {
+  const persistent = !!key;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const client = clientFor(acct);
+    let s = persistent && attempt === 0 ? sessions.get(key) : null;
+    if (s && s.accountId !== acct.id) s = null;
+
+    let prompt;
+    if (s && s.sessionId && s.lastResponseId && prefixMatches(messages, s.history)) {
+      prompt = tailUserText(messages, s.history.length) || lastUserPrompt(messages);
+    } else {
+      s = null;
+      prompt = transcript(messages, systemText);
+    }
+    if (!prompt.trim()) throw Object.assign(new Error('no user message in `messages`'), { status: 400 });
+
+    if (!s) {
+      s = { accountId: acct.id, sessionId: await client.createSession(), lastResponseId: null, history: [] };
+      if (persistent) { sessions.set(key, s); pruneSessions(); }
+    }
+
+    const deltas = [];
+    for await (const d of client.completion({
+      sessionId: s.sessionId, prompt, modelType: opts.modelType,
+      thinking: opts.thinking, search: opts.search, refFileIds: opts.refFileIds,
+      parentMessageId: s.lastResponseId || null,
+      onReady: (r) => { if (r && r.response_message_id != null) s.lastResponseId = r.response_message_id; },
+    })) deltas.push(d);
+
+    if (deltas.some((d) => d.content || d.reasoning)) {
+      s.history = historyOf(messages);
+      return { deltas, prompt };
+    }
+    // Empty stream: drop the (possibly wedged) session and retry from scratch.
+    if (persistent) sessions.delete(key);
+    if (attempt === 1) throw new EmptyCompletion();
+  }
+  throw new EmptyCompletion();
 }
 
 // Map request options onto DeepSeek's web-UI toggles.
@@ -338,30 +457,15 @@ async function handleChat(req, res) {
 
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
-  const prompt = lastUserPrompt(body.messages);
+  const messages = Array.isArray(body.messages) ? body.messages : [];
   const key = sessionKey(body);
   const stream = !!body.stream;
   const id = 'chatcmpl-' + crypto.randomBytes(12).toString('hex');
   const created = Math.floor(Date.now() / 1000);
 
   try {
-    const result = await pacer.run(acct.id, () => withRetry(acct, async () => {
-      const client = clientFor(acct);
-      let s = sessions.get(key);
-      // A conversation is pinned to the identity that created its DS session;
-      // if the lane changed (mute / rotation) we must not reuse that session.
-      if (!s || s.accountId !== acct.id) { s = { accountId: acct.id, sessionId: await client.createSession() }; sessions.set(key, s); }
-      const deltas = [];
-      for await (const d of client.completion({
-        sessionId: s.sessionId, prompt, modelType: opts.modelType,
-        thinking: opts.thinking, search: opts.search, refFileIds: opts.refFileIds,
-        parentMessageId: s.lastResponseId || null,
-        onReady: (r) => { if (r && r.response_message_id != null) s.lastResponseId = r.response_message_id; },
-      })) {
-        deltas.push(d);
-      }
-      return deltas;
-    }));
+    const { deltas: result, prompt } = await pacer.run(acct.id, () => withRetry(acct, () =>
+      runTurn(acct, key, { messages, opts })));
     registry.reportSuccess(acct);
     persistHif(acct);
 
@@ -370,10 +474,12 @@ async function handleChat(req, res) {
       for (const d of result) { if (d.content) content += d.content; if (d.reasoning) reasoning_content += d.reasoning; }
       const msg = { role: 'assistant', content };
       if (reasoning_content) msg.reasoning_content = reasoning_content;
+      const pt = estimateTokens(prompt);
+      const ct = estimateTokens(content + reasoning_content);
       return sendJson(res, 200, {
         id, object: 'chat.completion', created, model,
         choices: [{ index: 0, message: msg, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        usage: { prompt_tokens: pt, completion_tokens: ct, total_tokens: pt + ct },
       });
     }
 
@@ -408,43 +514,33 @@ async function handleMessages(req, res) {
   if (!acct) return noLane(res, true);
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
-  let prompt = '';
-  if (typeof body.system === 'string') prompt += body.system + '\n\n';
-  for (const m of body.messages || []) if (m.role === 'user') prompt += (typeof m.content === 'string' ? m.content : JSON.stringify(m.content));
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  const systemText = typeof body.system === 'string' ? body.system : '';
   const key = sessionKey(body);
   const stream = !!body.stream;
   const msgId = 'msg_' + crypto.randomBytes(12).toString('hex');
   try {
-    const result = await pacer.run(acct.id, () => withRetry(acct, async () => {
-      const client = clientFor(acct);
-      let s = sessions.get(key);
-      if (!s || s.accountId !== acct.id) { s = { accountId: acct.id, sessionId: await client.createSession() }; sessions.set(key, s); }
-      const out = [];
-      for await (const d of client.completion({
-        sessionId: s.sessionId, prompt, modelType: opts.modelType,
-        thinking: opts.thinking, search: opts.search, refFileIds: opts.refFileIds,
-        parentMessageId: s.lastResponseId || null,
-        onReady: (r) => { if (r && r.response_message_id != null) s.lastResponseId = r.response_message_id; },
-      })) out.push(d);
-      return out;
-    }));
+    const { deltas: result, prompt } = await pacer.run(acct.id, () => withRetry(acct, () =>
+      runTurn(acct, key, { messages, systemText, opts })));
     registry.reportSuccess(acct);
     persistHif(acct);
     let text = ''; let think = '';
     for (const d of result) { if (d.content) text += d.content; if (d.reasoning) think += d.reasoning; }
+    const inTok = estimateTokens((systemText ? systemText + '\n\n' : '') + prompt);
+    const outTok = estimateTokens(text + think);
     if (!stream) {
       const content = [];
       if (think) content.push({ type: 'thinking', thinking: think });
       content.push({ type: 'text', text });
-      return sendJson(res, 200, { id: msgId, type: 'message', role: 'assistant', model, content, stop_reason: 'end_turn', usage: { input_tokens: 0, output_tokens: 0 } });
+      return sendJson(res, 200, { id: msgId, type: 'message', role: 'assistant', model, content, stop_reason: 'end_turn', usage: { input_tokens: inTok, output_tokens: outTok } });
     }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     const ev = (t, d) => res.write(`event: ${t}\ndata: ${JSON.stringify(d)}\n\n`);
-    ev('message_start', { type: 'message_start', message: { id: msgId, type: 'message', role: 'assistant', model, content: [], usage: { input_tokens: 0, output_tokens: 0 } } });
+    ev('message_start', { type: 'message_start', message: { id: msgId, type: 'message', role: 'assistant', model, content: [], usage: { input_tokens: inTok, output_tokens: 0 } } });
     ev('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
     for (const d of result) if (d.content) ev('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: d.content } });
     ev('content_block_stop', { type: 'content_block_stop', index: 0 });
-    ev('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 0 } });
+    ev('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: outTok } });
     ev('message_stop', { type: 'message_stop' });
     res.end();
   } catch (e) {
