@@ -41,6 +41,20 @@ const pacer = new Pacer();
 // How long a request may queue behind the account's single generation slot
 // before it is served by the fallback provider instead.
 const PACER_MAX_WAIT_MS = Number(process.env.PACER_MAX_WAIT_MS || 12000);
+// Hard wall for one API call on the DeepSeek path. Past it the caller gets an
+// answer from the fallback provider instead of an open socket.
+const DS_TOTAL_BUDGET_MS = Number(process.env.DS_TOTAL_BUDGET_MS || 40000);
+
+/** Race a promise against a deadline; the loser keeps running but is ignored. */
+function withDeadline(promise, ms, label) {
+  if (!ms) return promise;
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(label + ' deadline exceeded'), { code: 'deadline' })), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
 const HIF = new Map();    // laneId -> HifManager
 
 // A keyless OpenAI-compatible fallback keeps the public endpoint answering when
@@ -664,8 +678,8 @@ async function handleChat(req, res) {
   const created = Math.floor(Date.now() / 1000);
 
   try {
-    const { deltas: result, prompt } = await pacer.run(acct.id, () => withRetry(acct, () =>
-      runTurn(acct, key, { messages, opts })), { maxWaitMs: PACER_MAX_WAIT_MS });
+    const { deltas: result, prompt } = await withDeadline(pacer.run(acct.id, () => withRetry(acct, () =>
+      runTurn(acct, key, { messages, opts })), { maxWaitMs: PACER_MAX_WAIT_MS }), DS_TOTAL_BUDGET_MS, 'deepseek lane');
     laneSuccess(acct);
     persistHif(acct);
 
@@ -696,9 +710,9 @@ async function handleChat(req, res) {
     res.write('data: [DONE]\n\n');
     res.end();
   } catch (e) {
-    if (e && e.code === 'lane_busy') {
+    if (e && (e.code === 'lane_busy' || e.code === 'deadline')) {
       if (FALLBACK_URL) {
-        console.error('[api] queue budget exceeded; using fallback');
+        console.error('[api] ' + (e.code === 'deadline' ? 'lane deadline' : 'queue budget') + ' exceeded; using fallback');
         return fallbackChat(body, res);
       }
       return sendJson(res, 429, { error: { message: 'DeepSeek lane is busy; retry shortly', type: 'rate_limit_error', code: 'lane_busy' } });
@@ -734,8 +748,8 @@ async function handleMessages(req, res) {
   const stream = !!body.stream;
   const msgId = 'msg_' + crypto.randomBytes(12).toString('hex');
   try {
-    const { deltas: result, prompt } = await pacer.run(acct.id, () => withRetry(acct, () =>
-      runTurn(acct, key, { messages, systemText, opts })), { maxWaitMs: PACER_MAX_WAIT_MS });
+    const { deltas: result, prompt } = await withDeadline(pacer.run(acct.id, () => withRetry(acct, () =>
+      runTurn(acct, key, { messages, systemText, opts })), { maxWaitMs: PACER_MAX_WAIT_MS }), DS_TOTAL_BUDGET_MS, 'deepseek lane');
     laneSuccess(acct);
     persistHif(acct);
     let text = ''; let think = '';
@@ -758,9 +772,9 @@ async function handleMessages(req, res) {
     ev('message_stop', { type: 'message_stop' });
     res.end();
   } catch (e) {
-    if (e && e.code === 'lane_busy') {
+    if (e && (e.code === 'lane_busy' || e.code === 'deadline')) {
       if (FALLBACK_URL) {
-        console.error('[api] queue budget exceeded; using fallback');
+        console.error('[api] ' + (e.code === 'deadline' ? 'lane deadline' : 'queue budget') + ' exceeded; using fallback');
         return fallbackChat(body, res, true);
       }
       return sendJson(res, 429, { type: 'error', error: { type: 'rate_limit_error', message: 'DeepSeek lane is busy; retry shortly', code: 'lane_busy' } });
