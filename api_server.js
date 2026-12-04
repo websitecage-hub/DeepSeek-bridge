@@ -49,7 +49,18 @@ const DS_TOTAL_BUDGET_MS = Number(process.env.DS_TOTAL_BUDGET_MS || 40000);
 // fallback; one request probes again when the window ends.
 const DS_CHALLENGE_COOLDOWN_MS = Number(process.env.DS_CHALLENGE_COOLDOWN_MS || 600000);
 let DS_GATE_UNTIL = 0;
+let DS_FAILS = 0;
 const dsGated = () => Date.now() < DS_GATE_UNTIL;
+const DS_FAIL_THRESHOLD = Number(process.env.DS_FAIL_THRESHOLD || 3);
+/** Consecutive lane failures park DeepSeek so requests are not taxed by it. */
+function noteDsFailure() {
+  DS_FAILS++;
+  if (DS_FAILS >= DS_FAIL_THRESHOLD) DS_GATE_UNTIL = Date.now() + DS_CHALLENGE_COOLDOWN_MS;
+}
+function noteDsSuccess() {
+  DS_FAILS = 0;
+  DS_GATE_UNTIL = 0;
+}
 
 /** Race a promise against a deadline; the loser keeps running but is ignored. */
 function withDeadline(promise, ms, label) {
@@ -302,6 +313,7 @@ function rotateProxy(acct, cooldownMs) {
 }
 /** Record a successful turn on both the lane and the exit proxy. */
 function laneSuccess(acct) {
+  noteDsSuccess();
   registry.reportSuccess(acct);
   const r = ROUTES.get(acct.id);
   if (r && r.upstream && r.upstream.proxy) farm.markSuccess(r.upstream.proxy);
@@ -833,6 +845,7 @@ async function handleChat(req, res) {
       return sendJson(res, 429, { error: { message: 'DeepSeek lane is busy; retry shortly', type: 'rate_limit_error', code: 'lane_busy' } });
     }
     if (acct) registry.reportFailure(acct, e);
+    noteDsFailure();
     if (FALLBACK_URL && !res.headersSent) {
       console.error('[api] DeepSeek lane failed (' + String((e && e.message) || e).slice(0, 120) + '); using fallback');
       return fallbackChat(body, res);
@@ -897,6 +910,7 @@ async function handleMessages(req, res) {
       return sendJson(res, 429, { type: 'error', error: { type: 'rate_limit_error', message: 'DeepSeek lane is busy; retry shortly', code: 'lane_busy' } });
     }
     if (acct) registry.reportFailure(acct, e);
+    noteDsFailure();
     if (FALLBACK_URL && !res.headersSent) {
       console.error('[api] DeepSeek lane failed (' + String((e && e.message) || e).slice(0, 120) + '); using fallback');
       return fallbackChat(body, res, true);
@@ -973,7 +987,7 @@ const server = http.createServer(async (req, res) => {
         sidecar: SIDECAR, has_account: !!acct, token: await tokenStatus(probe), sessions: sessions.size,
         lanes,
         farm: farm.status(),
-        ds_gate: { gated: dsGated(), until: DS_GATE_UNTIL ? new Date(DS_GATE_UNTIL).toISOString() : null },
+        ds_gate: { gated: dsGated(), fails: DS_FAILS, until: DS_GATE_UNTIL ? new Date(DS_GATE_UNTIL).toISOString() : null },
         fallback: FALLBACK_URL ? { enabled: true, model: FALLBACK_MODEL } : { enabled: false },
         proxy_country: PROXY_COUNTRY,
         egress: route ? `${route.host}:${route.port}` : 'direct',
