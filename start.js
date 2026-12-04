@@ -19,36 +19,22 @@ if (process.env.DISABLE_SIDECAR !== '1') {
 }
 
 // ---------------------------------------------------------------------------
-// proxy pool self-refresh
+// proxy pool
 // ---------------------------------------------------------------------------
-// Render's filesystem is ephemeral and the free tier sleeps; free proxies also
-// die constantly. So refresh on boot (after a short delay) and then on an
-// interval. PROXY_AUTOREFRESH=0 disables it (e.g. when using a static DS_PROXY).
-if (process.env.PROXY_AUTOREFRESH !== '0') {
+// lib/proxyfarm.js owns scraping, verification and rotation now. Its refreshes
+// are the only writers of data/proxies.json: the old loop here wrote an
+// unverified pool and raced the farm, so it is only used when the farm is off.
+if (process.env.PROXY_FARM === '0' && process.env.PROXY_AUTOREFRESH !== '0') {
   const { refresh } = require('./lib/proxypool');
-  const country = process.env.DS_PROXY_COUNTRY || 'in';
   const everyMin = Number(process.env.PROXY_REFRESH_MIN || 20);
-  let running = false;
+  let busy = false;
   const tick = async () => {
-    if (running) return;
-    running = true;
-    const t0 = Date.now();
-    try {
-      console.log(`[proxies] refreshing (country=${country}, residential-only)...`);
-      const d = await refresh({
-        countries: [country],
-        residentialOnly: true,
-        timeout: Number(process.env.PROXY_TIMEOUT_MS || 6000),
-        concurrency: Number(process.env.PROXY_CONCURRENCY || 40),
-      });
-      console.log(`[proxies] done in ${Date.now() - t0}ms: alive=${d.alive} clean=${d.clean} mobile=${d.mobile}`);
-    } catch (e) {
-      console.error('[proxies] refresh failed:', e.message);
-    } finally {
-      running = false;
-    }
+    if (busy) return;
+    busy = true;
+    try { await refresh({ residentialOnly: true, timeout: 6000, concurrency: 40 }); }
+    catch (e) { console.error('[proxies] refresh failed:', e.message); }
+    finally { busy = false; }
   };
-  setTimeout(tick, 6000).unref?.();
   setInterval(tick, Math.max(5, everyMin) * 60 * 1000).unref?.();
 }
 
