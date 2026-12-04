@@ -116,6 +116,42 @@ async function reloginLane(acct) {
   return p;
 }
 
+/**
+ * Token keepalive. DeepSeek expires web sessions on its own schedule; the
+ * refresh endpoint slides the expiry, and stored credentials can mint a new
+ * token outright. This loop is what makes the deployment maintenance-free.
+ */
+const KEEPALIVE_HOURS = Number(process.env.TOKEN_KEEPALIVE_HOURS || 6);
+async function keepaliveLanes() {
+  try {
+    await ensureRegistry();
+    for (const pub of registry.listLanes()) {
+      const acct = registry.getLane(pub.id);
+      if (!acct || !acct.token) continue;
+      try {
+        const auth = new DeepSeekAuth({
+          base: DS_BASE, sidecar: SIDECAR, upstream: upstreamFor(acct),
+          deviceId: acct.deviceId, timezoneOffset: acct.timezoneOffset,
+          cookies: acct.cookies, locale: acct.locale || DS_LOCALE,
+        });
+        const r = await auth.refresh({ token: acct.token, hif: hifFor(acct).headers() });
+        if (r.token) {
+          acct.token = r.token;
+          registry.updateLane(acct.id, { token: r.token });
+          console.log('[auth] token refreshed');
+        } else if (r.code === 40003 || r.code === 40002) {
+          console.error('[auth] token rejected on keepalive; re-login');
+          await reloginLane(acct);
+        } else {
+          console.log(`[auth] keepalive ok (code=${r.code == null ? '?' : r.code})`);
+        }
+      } catch (e) {
+        console.error('[auth] keepalive error:', String((e && e.message) || e).slice(0, 120));
+      }
+    }
+  } catch { /* registry not ready */ }
+}
+
 function parseEndpoint(s) {
   const [host, port] = String(s).replace(/^https?:\/\//, '').split(':');
   return { host, port: Number(port || 8787), profile: process.env.SIDECAR_PROFILE || 'chrome_android' };
@@ -143,7 +179,9 @@ function parseCookiesEnv(v) {
 }
 function accountFromEnv() {
   const token = process.env.DEEPSEEK_TOKEN || '';
-  if (!token) return null;
+  const email = process.env.DEEPSEEK_EMAIL || '';
+  const password = process.env.DEEPSEEK_PASSWORD || '';
+  if (!token && !(email && password)) return null;
   return {
     id: process.env.DEEPSEEK_ACCOUNT || 'default',
     token,
@@ -153,6 +191,9 @@ function accountFromEnv() {
     // WAF/CF clearance travels with the identity: aws-waf-token, ds_session_id,
     // cf_clearance, etc. (k=v; k=v or a JSON object).
     cookies: parseCookiesEnv(process.env.DEEPSEEK_COOKIES) || {},
+    // Stored credentials let the lane mint a fresh token without a human when
+    // DeepSeek signs the session out.
+    credentials: email && password ? { email, password } : null,
     proxyOverride: process.env.DS_PROXY ? parseHostPort(process.env.DS_PROXY) : null,
   };
 }
@@ -1077,6 +1118,9 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`api_server listening on :${PORT}`);
   farm.start();
+  // First keepalive after the instance settles, then on a slow interval.
+  setTimeout(() => keepaliveLanes().catch(() => {}), 90_000).unref();
+  setInterval(() => keepaliveLanes().catch(() => {}), Math.max(1, KEEPALIVE_HOURS) * 3600_000).unref();
 });
 
 module.exports = { server, ensureRegistry, registry };
