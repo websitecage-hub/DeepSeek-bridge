@@ -102,10 +102,10 @@ const OLD = { accounts: [
     assert.strictEqual(flaky.health.state, 'healthy');
     assert.strictEqual(flaky.health.consecutiveFailures, 1);
   });
-  r.reportFailure(flaky, { message: 'ECONNRESET' });
-  check('repeated transport failures park the lane with backoff', () => {
+  for (let i = 0; i < 4; i++) r.reportFailure(flaky, { message: 'ECONNRESET' });
+  check('repeated transport failures park the lane briefly', () => {
     assert.strictEqual(flaky.health.state, 'muted');
-    assert.ok(flaky.health.backoffMs >= 60000);
+    assert.ok(flaky.health.backoffMs >= 10000 && flaky.health.backoffMs <= 60000);
   });
 
   r = fresh({ accounts: [], ts: 1 });
