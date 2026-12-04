@@ -219,11 +219,17 @@ function laneSuccess(acct) {
 }
 
 function clientFor(acct) {
+  const upstream = upstreamFor(acct);
+  // Hard invariant: when the farm owns egress, a DS request without a verified
+  // residential proxy is refused rather than sent from Render's datacenter IP.
+  if (!upstream && process.env.ALLOW_DIRECT !== '1' && process.env.PROXY_FARM !== '0' && process.env.DS_NO_PROXY !== '1') {
+    throw Object.assign(new Error('no verified residential proxy available'), { code: 'no_proxy', status: 503 });
+  }
   return new DeepSeekClient({
     token: acct.token, deviceId: acct.deviceId, timezoneOffset: acct.timezoneOffset,
     locale: acct.locale || DS_LOCALE,
     cookies: acct.cookies || null,
-    upstream: upstreamFor(acct), sidecar: SIDECAR, base: DS_BASE,
+    upstream, sidecar: SIDECAR, base: DS_BASE,
     hif: hifFor(acct),
   });
 }
