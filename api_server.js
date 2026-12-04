@@ -37,6 +37,9 @@ const PROXY_COUNTRY = process.env.DS_PROXY_COUNTRY === 'any' ? null : (process.e
 const PROXY_TTL_MS = Number(process.env.DS_PROXY_TTL_MS || 10 * 60 * 1000);
 const ROUTES = new Map(); // accountId -> { upstream, ts, attempt }
 const pacer = new Pacer();
+// How long a request may queue behind the account's single generation slot
+// before it is served by the fallback provider instead.
+const PACER_MAX_WAIT_MS = Number(process.env.PACER_MAX_WAIT_MS || 12000);
 const HIF = new Map();    // laneId -> HifManager
 
 // A keyless OpenAI-compatible fallback keeps the public endpoint answering when
@@ -608,7 +611,7 @@ async function handleChat(req, res) {
 
   try {
     const { deltas: result, prompt } = await pacer.run(acct.id, () => withRetry(acct, () =>
-      runTurn(acct, key, { messages, opts })));
+      runTurn(acct, key, { messages, opts })), { maxWaitMs: PACER_MAX_WAIT_MS });
     laneSuccess(acct);
     persistHif(acct);
 
@@ -639,6 +642,13 @@ async function handleChat(req, res) {
     res.write('data: [DONE]\n\n');
     res.end();
   } catch (e) {
+    if (e && e.code === 'lane_busy') {
+      if (FALLBACK_URL) {
+        console.error('[api] queue budget exceeded; using fallback');
+        return fallbackChat(body, res);
+      }
+      return sendJson(res, 429, { error: { message: 'DeepSeek lane is busy; retry shortly', type: 'rate_limit_error', code: 'lane_busy' } });
+    }
     if (acct) registry.reportFailure(acct, e);
     if (FALLBACK_URL && !res.headersSent) {
       console.error('[api] DeepSeek lane failed (' + String((e && e.message) || e).slice(0, 120) + '); using fallback');
@@ -671,7 +681,7 @@ async function handleMessages(req, res) {
   const msgId = 'msg_' + crypto.randomBytes(12).toString('hex');
   try {
     const { deltas: result, prompt } = await pacer.run(acct.id, () => withRetry(acct, () =>
-      runTurn(acct, key, { messages, systemText, opts })));
+      runTurn(acct, key, { messages, systemText, opts })), { maxWaitMs: PACER_MAX_WAIT_MS });
     laneSuccess(acct);
     persistHif(acct);
     let text = ''; let think = '';
@@ -694,6 +704,13 @@ async function handleMessages(req, res) {
     ev('message_stop', { type: 'message_stop' });
     res.end();
   } catch (e) {
+    if (e && e.code === 'lane_busy') {
+      if (FALLBACK_URL) {
+        console.error('[api] queue budget exceeded; using fallback');
+        return fallbackChat(body, res, true);
+      }
+      return sendJson(res, 429, { type: 'error', error: { type: 'rate_limit_error', message: 'DeepSeek lane is busy; retry shortly', code: 'lane_busy' } });
+    }
     if (acct) registry.reportFailure(acct, e);
     if (FALLBACK_URL && !res.headersSent) {
       console.error('[api] DeepSeek lane failed (' + String((e && e.message) || e).slice(0, 120) + '); using fallback');
