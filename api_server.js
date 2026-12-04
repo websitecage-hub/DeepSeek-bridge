@@ -44,6 +44,12 @@ const PACER_MAX_WAIT_MS = Number(process.env.PACER_MAX_WAIT_MS || 12000);
 // Hard wall for one API call on the DeepSeek path. Past it the caller gets an
 // answer from the fallback provider instead of an open socket.
 const DS_TOTAL_BUDGET_MS = Number(process.env.DS_TOTAL_BUDGET_MS || 40000);
+// When DeepSeek demands a captcha the whole account is gated, so retrying per
+// request only adds latency. Park the lane for a while and answer from the
+// fallback; one request probes again when the window ends.
+const DS_CHALLENGE_COOLDOWN_MS = Number(process.env.DS_CHALLENGE_COOLDOWN_MS || 600000);
+let DS_GATE_UNTIL = 0;
+const dsGated = () => Date.now() < DS_GATE_UNTIL;
 
 /** Race a promise against a deadline; the loser keeps running but is ignored. */
 function withDeadline(promise, ms, label) {
@@ -363,6 +369,11 @@ async function withRetry(acct, fn) {
         rotateProxy(acct, Number(process.env.PROXY_TRANSPORT_COOLDOWN_MS || 600000));
         await sleep(400 * transport + Math.floor(Math.random() * 250));
         continue;
+      }
+      // The challenge survived every retry: the account is gated, not the exit.
+      if (isChallenge) {
+        DS_GATE_UNTIL = Date.now() + DS_CHALLENGE_COOLDOWN_MS;
+        console.error(`[api] DeepSeek is captcha-gating this account; fallback only for ${Math.round(DS_CHALLENGE_COOLDOWN_MS / 60000)}m`);
       }
       // A dead token can be refreshed from stored credentials without a human.
       if (process.env.DSAUTH_AUTO === '1' && acct && acct.credentials) {
@@ -771,6 +782,8 @@ async function handleChat(req, res) {
     return noLane(res);
   }
 
+  if (FALLBACK_URL && dsGated()) return fallbackChat(body, res);
+
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
   const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -842,6 +855,8 @@ async function handleMessages(req, res) {
     if (FALLBACK_URL) return fallbackChat(body, res, true);
     return noLane(res, true);
   }
+  if (FALLBACK_URL && dsGated()) return fallbackChat(body, res, true);
+
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
   const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -958,6 +973,7 @@ const server = http.createServer(async (req, res) => {
         sidecar: SIDECAR, has_account: !!acct, token: await tokenStatus(probe), sessions: sessions.size,
         lanes,
         farm: farm.status(),
+        ds_gate: { gated: dsGated(), until: DS_GATE_UNTIL ? new Date(DS_GATE_UNTIL).toISOString() : null },
         fallback: FALLBACK_URL ? { enabled: true, model: FALLBACK_MODEL } : { enabled: false },
         proxy_country: PROXY_COUNTRY,
         egress: route ? `${route.host}:${route.port}` : 'direct',
