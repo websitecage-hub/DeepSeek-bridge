@@ -431,11 +431,63 @@ async function fallbackRaw(url, payload, headers) {
   return { ok: r.ok, status: r.status, text: await r.text().catch(() => '') };
 }
 
+/**
+ * Stream the fallback provider straight through, rewriting its chunk shape to
+ * the OpenAI one the bridge promises (model name, `reasoning` ->
+ * `reasoning_content`). Returns false when the provider refuses, so the caller
+ * can retry buffered through a residential exit.
+ */
+async function fallbackStreamDirect(body, res, model) {
+  const headers = { 'content-type': 'application/json' };
+  if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
+  const payload = { ...fallbackPayload(body, false), stream: true };
+  const r = await fetch(FALLBACK_URL, {
+    method: 'POST', headers, body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS),
+  });
+  if (!r.ok || !r.body) { try { await r.text(); } catch {} return false; }
+
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+  const dec = new TextDecoder();
+  let buf = '';
+  for await (const chunk of r.body) {
+    buf += dec.decode(chunk, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).replace(/\r$/, '');
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith('data:')) { if (line.trim()) res.write(line + '\n'); continue; }
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') { res.write('data: [DONE]\n\n'); continue; }
+      let j;
+      try { j = JSON.parse(data); } catch { continue; }
+      j.model = model;
+      for (const c of j.choices || []) {
+        const d = c && c.delta;
+        if (d && d.reasoning != null && d.reasoning_content == null) {
+          d.reasoning_content = d.reasoning;
+          delete d.reasoning;
+        }
+      }
+      res.write(`data: ${JSON.stringify(j)}\n\n`);
+    }
+  }
+  res.end();
+  return true;
+}
+
 async function fallbackChat(body, res, anthropic = false) {
   const model = body.model || 'deepseek-chat';
   const stream = anthropic ? false : !!body.stream;
   const headers = { 'content-type': 'application/json' };
   if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
+
+  // Streaming callers get the provider's own SSE immediately; only a refusal
+  // (free-tier cap on this IP) drops back to the buffered proxied request.
+  if (stream) {
+    try { if (await fallbackStreamDirect(body, res, model)) return; } catch { /* buffered below */ }
+    if (res.headersSent) return;
+  }
 
   let r;
   try {
