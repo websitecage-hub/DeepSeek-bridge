@@ -292,8 +292,15 @@ async function withRetry(acct, fn) {
       lastErr = e;
       const msg = String((e && e.message) || e);
       // A revoked token fails identically on every exit. Rotating would only
-      // burn healthy proxies, so surface it immediately.
-      if ((e && e.name === 'TokenInvalid') || /40003|INVALID_TOKEN|signed out/i.test(msg)) throw e;
+      // burn healthy proxies, so either re-login (when credentials are stored)
+      // or surface it immediately.
+      if ((e && e.name === 'TokenInvalid') || /40003|INVALID_TOKEN|signed out/i.test(msg)) {
+        if (process.env.DSAUTH_AUTO === '1' && acct && acct.credentials) {
+          const r = await reloginLane(acct);
+          if (r && r.token) return await fn();
+        }
+        throw e;
+      }
       const isChallenge = (e && e.name === 'ChallengeRequired') || /40303|CHALLENGE_REQUIRED|hCaptcha|captcha/i.test(msg);
       if (isChallenge && challenge + 1 < challengeBudget) {
         challenge++;
