@@ -506,8 +506,8 @@ function estimateTokens(s) {
 }
 
 class EmptyCompletion extends Error {
-  constructor() {
-    super('upstream returned an empty completion');
+  constructor(msg) {
+    super(msg ? `upstream returned an empty completion (${msg})` : 'upstream returned an empty completion');
     this.name = 'EmptyCompletion';
     this.status = 502;
   }
@@ -524,7 +524,9 @@ class EmptyCompletion extends Error {
  */
 async function runTurn(acct, key, { messages, systemText = '', opts }) {
   const persistent = !!key;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // 2 rounds for an empty stream, plus headroom for "a message is being
+  // generated" (DeepSeek's one-live-generation limit), which clears on its own.
+  for (let attempt = 0; attempt < 4; attempt++) {
     const client = clientFor(acct);
     let s = persistent && attempt === 0 ? sessions.get(key) : null;
     if (s && s.accountId !== acct.id) s = null;
@@ -544,12 +546,22 @@ async function runTurn(acct, key, { messages, systemText = '', opts }) {
     }
 
     const deltas = [];
-    for await (const d of client.completion({
-      sessionId: s.sessionId, prompt, modelType: opts.modelType,
-      thinking: opts.thinking, search: opts.search, refFileIds: opts.refFileIds,
-      parentMessageId: s.lastResponseId || null,
-      onReady: (r) => { if (r && r.response_message_id != null) s.lastResponseId = r.response_message_id; },
-    })) deltas.push(d);
+    try {
+      for await (const d of client.completion({
+        sessionId: s.sessionId, prompt, modelType: opts.modelType,
+        thinking: opts.thinking, search: opts.search, refFileIds: opts.refFileIds,
+        parentMessageId: s.lastResponseId || null,
+        onReady: (r) => { if (r && r.response_message_id != null) s.lastResponseId = r.response_message_id; },
+      })) deltas.push(d);
+    } catch (e) {
+      if (!e || e.code !== 'parallel_chat_limit') throw e;
+      if (persistent) sessions.delete(key);
+      if (attempt >= 3) throw new EmptyCompletion(e.message);
+      const waitMs = 1500 + attempt * 1200 + Math.floor(Math.random() * 900);
+      console.error(`[api] deepseek busy (one live generation); waiting ${waitMs}ms`);
+      await sleep(waitMs);
+      continue;
+    }
 
     if (deltas.some((d) => d.content || d.reasoning)) {
       s.history = historyOf(messages);
