@@ -18,6 +18,7 @@ const { Readable } = require('stream');
 const { DeepSeekClient } = require('./lib/dsclient');
 const { Pacer, sleep } = require('./lib/stealth');
 const proxypool = require('./lib/proxypool');
+const { request: httpRequest } = require('./lib/dshttp');
 const farm = require('./lib/proxyfarm');
 const registry = require('./lib/registry');
 const { HifManager } = require('./lib/hif');
@@ -218,9 +219,9 @@ function upstreamFor(acct) {
   ROUTES.set(acct.id, { upstream, ts: now, attempt });
   return upstream;
 }
-function rotateProxy(acct) {
+function rotateProxy(acct, cooldownMs) {
   const r = ROUTES.get(acct.id);
-  if (r && r.upstream && r.upstream.proxy) farm.markFailure(r.upstream.proxy);
+  if (r && r.upstream && r.upstream.proxy) farm.markFailure(r.upstream.proxy, cooldownMs);
   ROUTES.set(acct.id, { upstream: null, ts: 0, attempt: (r ? r.attempt : 0) + 1 });
 }
 /** Record a successful turn on both the lane and the exit proxy. */
@@ -248,17 +249,32 @@ function clientFor(acct) {
 
 /** Run a lane operation, retrying transport failures with backoff. */
 async function withRetry(acct, fn) {
-  const attempts = Number(process.env.LANE_TRANSPORT_ATTEMPTS || 3);
+  const transportBudget = Number(process.env.LANE_TRANSPORT_ATTEMPTS || 3);
+  // An hCaptcha challenge is per exit IP, not per account: the same turn from a
+  // different residential exit usually goes straight through. Rotate and retry.
+  const challengeBudget = Number(process.env.LANE_CHALLENGE_ATTEMPTS || 5);
+  let transport = 0;
+  let challenge = 0;
   let lastErr;
-  for (let i = 0; i < attempts; i++) {
+  while (true) {
     try {
       return await fn();
     } catch (e) {
       lastErr = e;
-      if (isTransportError(e) && i < attempts - 1) {
-        console.error(`[api] lane transport error (${e.message}); retry ${i + 1}/${attempts - 1} after backoff`);
-        rotateProxy(acct);
-        await sleep(400 * (i + 1) + Math.floor(Math.random() * 250));
+      const msg = String((e && e.message) || e);
+      const isChallenge = (e && e.name === 'ChallengeRequired') || /40303|CHALLENGE_REQUIRED|hCaptcha|captcha/i.test(msg);
+      if (isChallenge && challenge + 1 < challengeBudget) {
+        challenge++;
+        console.error(`[api] exit challenged; rotating for attempt ${challenge + 1}/${challengeBudget}`);
+        rotateProxy(acct, Number(process.env.PROXY_CHALLENGE_COOLDOWN_MS || 180000));
+        await sleep(150 + Math.floor(Math.random() * 250));
+        continue;
+      }
+      if (isTransportError(e) && transport + 1 < transportBudget) {
+        transport++;
+        console.error(`[api] lane transport error (${msg.slice(0, 90)}); retry ${transport + 1}/${transportBudget}`);
+        rotateProxy(acct, Number(process.env.PROXY_TRANSPORT_COOLDOWN_MS || 600000));
+        await sleep(400 * transport + Math.floor(Math.random() * 250));
         continue;
       }
       // A dead token can be refreshed from stored credentials without a human.
@@ -272,12 +288,11 @@ async function withRetry(acct, fn) {
       throw e;
     }
   }
-  throw lastErr;
 }
 function isTransportError(e) {
   if (!e) return false;
   if (e.status === 403 || e.status === 429 || e.status >= 500) return true;
-  return /timeout|ECONNRESET|ECONNREFUSED|socket|CONNECT|upstream|EPIPE|EAI_AGAIN|network/i.test(String(e.message || ''));
+  return /timeout|ECONNRESET|ECONNREFUSED|socket|CONNECT|upstream|EPIPE|EAI_AGAIN|network|HTTP 202|no session/i.test(String(e.message || ''));
 }
 
 // conversationId -> { accountId, sessionId, lastResponseId, history }
@@ -336,12 +351,38 @@ function fallbackPayload(body, anthropic) {
   const payload = {
     model: FALLBACK_MODEL,
     messages: Array.isArray(body.messages) ? body.messages : [],
-    stream: !!body.stream,
+    // Always buffered: the stream the caller asked for is re-emitted locally.
+    stream: false,
   };
   for (const k of ['temperature', 'top_p', 'max_tokens', 'stop', 'presence_penalty', 'frequency_penalty', 'seed']) {
     if (body[k] != null) payload[k] = body[k];
   }
   return payload;
+}
+
+/**
+ * POST to the fallback provider. Pollinations' free tier is capped per IP, and
+ * Render's datacenter IP is shared by everyone, so the request is sent through
+ * a residential exit from the farm whenever one is available.
+ */
+async function fallbackRaw(url, payload, headers) {
+  const body = JSON.stringify(payload);
+  if (process.env.FALLBACK_PROXY !== '0') {
+    const entry = farm.pick('fallback#' + Math.floor(Math.random() * 100000));
+    if (entry) {
+      try {
+        const r = await httpRequest({
+          method: 'POST', url, headers, body,
+          upstream: { host: entry.host, port: entry.port },
+          timeout: FALLBACK_TIMEOUT_MS,
+        });
+        if (r.status >= 200 && r.status < 300) return { ok: true, status: r.status, text: r.text };
+        return { ok: false, status: r.status, text: r.text };
+      } catch { /* exit died mid-request -> direct */ }
+    }
+  }
+  const r = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS) });
+  return { ok: r.ok, status: r.status, text: await r.text().catch(() => '') };
 }
 
 async function fallbackChat(body, res, anthropic = false) {
@@ -352,49 +393,62 @@ async function fallbackChat(body, res, anthropic = false) {
 
   let r;
   try {
-    r = await fetch(FALLBACK_URL, {
-      method: 'POST', headers, body: JSON.stringify(fallbackPayload(body, anthropic)),
-      signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS),
-    });
+    r = await fallbackRaw(FALLBACK_URL, fallbackPayload(body, anthropic), headers);
   } catch (e) {
     const message = 'fallback upstream unreachable: ' + String((e && e.message) || e).slice(0, 160);
     if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
     return sendJson(res, 502, { error: { message, type: 'upstream_error', code: 'fallback_unreachable' } });
   }
   if (!r.ok) {
-    const t = await r.text().catch(() => '');
-    const message = `fallback upstream ${r.status}: ${t.slice(0, 200)}`;
+    const message = `fallback upstream ${r.status}: ${String(r.text || '').slice(0, 200)}`;
     if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
     return sendJson(res, 502, { error: { message, type: 'upstream_error', code: 'fallback_failed' } });
   }
-  if (stream && r.body) {
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-    Readable.fromWeb(r.body).pipe(res);
-    return;
-  }
-  const text = await r.text();
+
   let json = null;
-  try { json = JSON.parse(text); } catch { /* handled below */ }
+  try { json = JSON.parse(r.text); } catch { /* handled below */ }
   if (!json) {
-    const message = 'fallback returned a non-JSON body: ' + text.slice(0, 160);
+    const message = 'fallback returned a non-JSON body: ' + String(r.text || '').slice(0, 160);
     if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
     return sendJson(res, 502, { error: { message, type: 'upstream_error', code: 'fallback_failed' } });
   }
+
+  const msg = (json.choices && json.choices[0] && json.choices[0].message) || {};
+  const content = String(msg.content || '');
+  const reasoning = String(msg.reasoning_content || msg.reasoning || '');
+  const pt = (json.usage && json.usage.prompt_tokens) || 0;
+  const ct = (json.usage && json.usage.completion_tokens) || estimateTokens(content + reasoning);
+
   if (anthropic) {
-    const msg = (json.choices && json.choices[0] && json.choices[0].message) || {};
-    const content = [];
-    const think = msg.reasoning_content || msg.reasoning;
-    if (think) content.push({ type: 'thinking', thinking: String(think) });
-    content.push({ type: 'text', text: String(msg.content || '') });
+    const blocks = [];
+    if (reasoning) blocks.push({ type: 'thinking', thinking: reasoning });
+    blocks.push({ type: 'text', text: content });
     return sendJson(res, 200, {
       id: 'msg_' + crypto.randomBytes(12).toString('hex'), type: 'message', role: 'assistant', model,
-      content, stop_reason: 'end_turn',
-      usage: { input_tokens: (json.usage && json.usage.prompt_tokens) || 0, output_tokens: (json.usage && json.usage.completion_tokens) || 0 },
+      content: blocks, stop_reason: 'end_turn',
+      usage: { input_tokens: pt, output_tokens: ct },
     });
   }
-  json.model = model;
-  if (!json.usage) json.usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
-  return sendJson(res, 200, json);
+
+  const id = 'chatcmpl-' + crypto.randomBytes(12).toString('hex');
+  const created = Math.floor(Date.now() / 1000);
+  if (stream) {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    const chunk = (delta, finish = null) => res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+    chunk({ role: 'assistant', content: '' });
+    for (let i = 0; i < reasoning.length; i += 24) chunk({ reasoning_content: reasoning.slice(i, i + 24) });
+    for (let i = 0; i < content.length; i += 24) chunk({ content: content.slice(i, i + 24) });
+    chunk({}, 'stop');
+    res.write('data: [DONE]\n\n');
+    return res.end();
+  }
+  const message = { role: 'assistant', content };
+  if (reasoning) message.reasoning_content = reasoning;
+  return sendJson(res, 200, {
+    id, object: 'chat.completion', created, model,
+    choices: [{ index: 0, message, finish_reason: 'stop' }],
+    usage: { prompt_tokens: pt, completion_tokens: ct, total_tokens: pt + ct },
+  });
 }
 
 /**
