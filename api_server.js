@@ -187,12 +187,27 @@ async function tokenStatus(acct) {
   if (!acct) return null;
   if (TOKEN_CHECK.id === acct.id && Date.now() - TOKEN_CHECK.at < 60_000) return TOKEN_CHECK.data;
   let data;
-  const work = (async () => {
-    const r = await clientFor(acct).whoami();
+  const probe = async (client) => {
+    const r = await client.whoami();
     const code = r.json && r.json.code;
     return code === 0
       ? { valid: true, code: 0 }
       : { valid: false, code: code != null ? code : null, msg: (r.json && r.json.msg) || String(r.text || '').slice(0, 80) };
+  };
+  const work = (async () => {
+    try {
+      return await probe(clientFor(acct));
+    } catch (e) {
+      // No exit, or the exit failed before DeepSeek answered: ask directly so
+      // /healthz can still distinguish a dead token from a dead proxy.
+      if (!/token|40003|auth/i.test(String((e && e.message) || e))) {
+        return await probe(new DeepSeekClient({
+          token: acct.token, deviceId: acct.deviceId, timezoneOffset: acct.timezoneOffset,
+          locale: acct.locale || DS_LOCALE, cookies: acct.cookies || null, base: DS_BASE,
+        }));
+      }
+      throw e;
+    }
   })();
   try {
     // Render's health check must never wait on a slow proxy handshake. The
@@ -276,12 +291,22 @@ async function withRetry(acct, fn) {
     } catch (e) {
       lastErr = e;
       const msg = String((e && e.message) || e);
+      // A revoked token fails identically on every exit. Rotating would only
+      // burn healthy proxies, so surface it immediately.
+      if ((e && e.name === 'TokenInvalid') || /40003|INVALID_TOKEN|signed out/i.test(msg)) throw e;
       const isChallenge = (e && e.name === 'ChallengeRequired') || /40303|CHALLENGE_REQUIRED|hCaptcha|captcha/i.test(msg);
       if (isChallenge && challenge + 1 < challengeBudget) {
         challenge++;
-        console.error(`[api] exit challenged; rotating for attempt ${challenge + 1}/${challengeBudget}`);
-        rotateProxy(acct, Number(process.env.PROXY_CHALLENGE_COOLDOWN_MS || 180000));
-        await sleep(150 + Math.floor(Math.random() * 250));
+        // The first challenge is often transient on the same exit; only start
+        // hopping if it repeats, because a token that changes country every
+        // request is exactly what DeepSeek signs out.
+        if (challenge > 1) {
+          console.error(`[api] exit challenged again; rotating for attempt ${challenge + 1}/${challengeBudget}`);
+          rotateProxy(acct, Number(process.env.PROXY_CHALLENGE_COOLDOWN_MS || 180000));
+        } else {
+          console.error(`[api] exit challenged; retrying on the same exit (${challenge + 1}/${challengeBudget})`);
+        }
+        await sleep(400 + Math.floor(Math.random() * 600));
         continue;
       }
       if (isTransportError(e) && transport + 1 < transportBudget) {
