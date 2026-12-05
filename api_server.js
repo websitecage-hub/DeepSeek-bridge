@@ -526,6 +526,11 @@ function fbNoteDirect(status) {
 const FB_SIDECAR = process.env.FALLBACK_SIDECAR === '1' ? (SIDECAR || null) : null;
 
 const FB_BUSY = new Set();
+// Exits that have actually answered a completion. Their tunnel is known good,
+// so they are preferred over freshly scraped strangers: blindly fanning out
+// over unproven exits burns a dozen of them per answer and starves the pool.
+const FB_OK = new Map(); // proxy -> { at, ms }
+const FB_OK_TTL_MS = Number(process.env.FALLBACK_OK_TTL_MS || 30 * 60 * 1000);
 const FB_CAPPED = new Map();
 const FB_CAP_MS = Number(process.env.FALLBACK_CAP_MS || 50000);
 const FB_DEAD_MS = Number(process.env.FALLBACK_DEAD_MS || 300000);
@@ -534,15 +539,31 @@ function fbMarkCapped(proxy, ms = FB_CAP_MS) { if (proxy) FB_CAPPED.set(proxy, D
 
 /** Lease one idle exit, never one this request already tried. */
 function fbAcquire(exclude) {
-  const list = farm.candidates().filter((e) =>
+  const now = Date.now();
+  const all = farm.all().filter((e) =>
     !fbCapped(e.proxy) && !FB_BUSY.has(e.proxy) && !(exclude && exclude.has(e.proxy)));
-  if (!list.length) return null;
-  // Freshest first, then fastest. Free exits die within minutes, so "verified
-  // 40 seconds ago" predicts a live tunnel far better than any latency figure —
-  // and a live tunnel is most of the battle.
+  if (!all.length) return null;
+
+  // Tier 1: exits that already answered. Fastest historically first; they are
+  // handed out one at a time, so a healthy proven exit is never raced.
+  const proven = all
+    .map((e) => ({ e, h: FB_OK.get(e.proxy) }))
+    .filter((x) => x.h && now - x.h.at < FB_OK_TTL_MS)
+    .sort((a, b) => a.h.ms - b.h.ms);
+  if (proven.length) {
+    const e = proven[0].e;
+    FB_BUSY.add(e.proxy);
+    return e;
+  }
+
+  // Tier 2: strangers. Freshest first, then fastest — a recently verified
+  // tunnel is likelier to still be up than a fast one verified long ago.
   const at = (e) => Date.parse(e.verifiedAt || e.checkedAt || 0) || 0;
-  list.sort((a, b) => (at(b) - at(a)) || ((a.latencyMs || 9000) - (b.latencyMs || 9000)));
-  const best = list.slice(0, Math.max(4, Math.ceil(list.length * 0.3)));
+  const fresh = farm.candidates().filter((e) =>
+    !fbCapped(e.proxy) && !FB_BUSY.has(e.proxy) && !(exclude && exclude.has(e.proxy)));
+  if (!fresh.length) return null;
+  fresh.sort((a, b) => (at(b) - at(a)) || ((a.latencyMs || 9000) - (b.latencyMs || 9000)));
+  const best = fresh.slice(0, Math.max(4, Math.ceil(fresh.length * 0.3)));
   const e = best[Math.floor(Math.random() * best.length)];
   FB_BUSY.add(e.proxy);
   return e;
@@ -632,8 +653,17 @@ async function fallbackRaw(url, payload, headers, deadline) {
     };
 
     let inflight = 0;
+    let provenSeen = false;
     const launch = async () => {
-      if (done || inflight >= Number(process.env.FALLBACK_INFLIGHT || 12)) return;
+      // A proven exit is worth waiting for: one socket instead of a dozen, and
+      // a request to a stranger only after it has had a fair chance to answer.
+      const limit = provenSeen && Date.now() - t0 < 6000 ? 1 : Number(process.env.FALLBACK_INFLIGHT || 12);
+      if (done || inflight >= limit) {
+        if (!done && inflight < Number(process.env.FALLBACK_INFLIGHT || 12)) {
+          const t = setTimeout(launch, 600); t.unref?.();
+        }
+        return;
+      }
       const e = fbAcquire(tried);
       if (!e) {
         // Everything is leased or capped; wait for one to free up.
@@ -643,6 +673,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
       tried.add(e.proxy);
       active++;
       inflight++;
+      if (FB_OK.has(e.proxy)) provenSeen = true;
       const t1 = Date.now();
       try {
         const r = await httpRequest({
@@ -653,6 +684,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
           timeout: timeout(),
         });
         if (r.status >= 200 && r.status < 300 && hasAnswer(r.text)) {
+          FB_OK.set(e.proxy, { at: Date.now(), ms: Date.now() - t1 });
           fbRelease(e, FB_CAP_MS);
           if (FB_DEBUG) console.log('[fb] ok ' + e.proxy + ' ' + (Date.now() - t1) + 'ms');
           return finish({ ok: true, status: r.status, text: r.text });
