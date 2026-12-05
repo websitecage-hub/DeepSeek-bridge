@@ -668,6 +668,7 @@ async function fallbackStream(body, res, model, deadline) {
       const s = await httpStream({
         method: 'POST', url: FALLBACK_URL, headers, body: text,
         upstream: { host: e.host, port: e.port },
+        sidecar: SIDECAR || null,
         timeout: Math.max(3000, Math.min(FB_EXIT_TIMEOUT_MS, deadline - Date.now())),
       });
       win = { iter: asChunks(s.body), socket: s.socket };
