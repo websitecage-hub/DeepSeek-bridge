@@ -1420,7 +1420,7 @@ const server = http.createServer(async (req, res) => {
     if (path === '/v1/messages' && req.method === 'POST') return handleMessages(req, res);
 
     // ---- admin: multi-lane control (bearer-protected) ---------------------
-    if (path === '/admin/lanes' || path.startsWith('/admin/lanes/')) {
+    if (path === '/admin/lanes' || path.startsWith('/admin/lanes/') || path === '/admin/direct') {
       if (!authed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
       await ensureRegistry();
       if (path === '/admin/lanes' && req.method === 'GET') {
