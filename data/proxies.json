@@ -1,11 +1,11 @@
 {
-  "updated": "2026-12-05T16:34:20.509Z",
+  "updated": "2026-12-05T17:18:51.548Z",
   "countries": [
     "any"
   ],
-  "tested": 64,
-  "alive": 64,
-  "clean": 64,
+  "tested": 66,
+  "alive": 66,
+  "clean": 66,
   "entries": [
     {
       "host": "203.86.122.227",
@@ -15,25 +15,13 @@
       "org": null,
       "mobile": false,
       "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
+      "verifiedAt": "2026-12-05T17:18:12.231Z",
+      "checkedAt": "2026-12-05T17:18:12.232Z",
       "fbStatus": null,
       "fbLatencyMs": null,
-      "latencyMs": null
-    },
-    {
-      "host": "103.165.41.114",
-      "port": 3128,
-      "proxy": "103.165.41.114:3128",
-      "country": "Indonesia",
-      "org": null,
-      "mobile": false,
-      "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
-      "fbStatus": null,
-      "fbLatencyMs": null,
-      "latencyMs": null
+      "latencyMs": 401,
+      "probeStatus": 200,
+      "score": 4.6
     },
     {
       "host": "103.244.243.155",
@@ -43,25 +31,13 @@
       "org": null,
       "mobile": false,
       "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
+      "verifiedAt": "2026-12-05T17:18:27.147Z",
+      "checkedAt": "2026-12-05T17:18:27.147Z",
       "fbStatus": null,
       "fbLatencyMs": null,
-      "latencyMs": null
-    },
-    {
-      "host": "103.159.249.145",
-      "port": 8080,
-      "proxy": "103.159.249.145:8080",
-      "country": "India",
-      "org": null,
-      "mobile": false,
-      "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
-      "fbStatus": null,
-      "fbLatencyMs": null,
-      "latencyMs": null
+      "latencyMs": 7316,
+      "probeStatus": 200,
+      "score": -2.32
     },
     {
       "host": "103.133.26.72",
@@ -71,11 +47,13 @@
       "org": "PT PHATRIA INTI PERSADA",
       "mobile": false,
       "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
+      "verifiedAt": "2026-12-05T17:18:30.450Z",
+      "checkedAt": "2026-12-05T17:18:30.450Z",
       "fbStatus": 200,
       "fbLatencyMs": 375,
-      "latencyMs": 375
+      "latencyMs": 524,
+      "probeStatus": 200,
+      "score": 4.48
     },
     {
       "host": "103.133.26.73",
@@ -85,11 +63,13 @@
       "org": "PT PHATRIA INTI PERSADA",
       "mobile": false,
       "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
+      "verifiedAt": "2026-12-05T17:18:32.460Z",
+      "checkedAt": "2026-12-05T17:18:32.460Z",
       "fbStatus": 200,
       "fbLatencyMs": 385,
-      "latencyMs": 385
+      "latencyMs": 313,
+      "probeStatus": 200,
+      "score": 4.69
     },
     {
       "host": "103.133.26.50",
@@ -99,11 +79,13 @@
       "org": "PT PHATRIA INTI PERSADA",
       "mobile": false,
       "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
+      "verifiedAt": "2026-12-05T17:18:33.801Z",
+      "checkedAt": "2026-12-05T17:18:33.801Z",
       "fbStatus": 200,
       "fbLatencyMs": 701,
-      "latencyMs": 701
+      "latencyMs": 464,
+      "probeStatus": 200,
+      "score": 4.54
     },
     {
       "host": "103.133.26.11",
@@ -113,39 +95,13 @@
       "org": "PT PHATRIA INTI PERSADA",
       "mobile": false,
       "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
+      "verifiedAt": "2026-12-05T17:18:35.160Z",
+      "checkedAt": "2026-12-05T17:18:35.160Z",
       "fbStatus": 200,
       "fbLatencyMs": 740,
-      "latencyMs": 740
-    },
-    {
-      "host": "158.58.187.50",
-      "port": 3128,
-      "proxy": "158.58.187.50:3128",
-      "country": "IR",
-      "org": "Faraso Samaneh Pasargad Ltd.",
-      "mobile": false,
-      "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
-      "fbStatus": 200,
-      "fbLatencyMs": 1507,
-      "latencyMs": 1507
-    },
-    {
-      "host": "90.156.160.234",
-      "port": 3128,
-      "proxy": "90.156.160.234:3128",
-      "country": "UZ",
-      "org": "\"Uzbektelekom\" Joint Stock Company",
-      "mobile": false,
-      "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
-      "fbStatus": 200,
-      "fbLatencyMs": 2670,
-      "latencyMs": 2670
+      "latencyMs": 487,
+      "probeStatus": 200,
+      "score": 4.51
     },
     {
       "host": "103.133.26.119",
@@ -155,25 +111,13 @@
       "org": "PT PHATRIA INTI PERSADA",
       "mobile": false,
       "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
+      "verifiedAt": "2026-12-05T17:18:43.440Z",
+      "checkedAt": "2026-12-05T17:18:43.440Z",
       "fbStatus": 200,
       "fbLatencyMs": 800,
-      "latencyMs": 800
-    },
-    {
-      "host": "93.188.80.28",
-      "port": 3128,
-      "proxy": "93.188.80.28:3128",
-      "country": "UZ",
-      "org": "\"Uzbektelekom\" Joint Stock Company",
-      "mobile": false,
-      "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
-      "fbStatus": 200,
-      "fbLatencyMs": 3867,
-      "latencyMs": 3867
+      "latencyMs": 739,
+      "probeStatus": 200,
+      "score": 4.26
     },
     {
       "host": "103.81.86.170",
@@ -183,25 +127,13 @@
       "org": "Thien Quang Digital technology joint stock company",
       "mobile": false,
       "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
+      "verifiedAt": "2026-12-05T17:18:51.547Z",
+      "checkedAt": "2026-12-05T17:18:51.547Z",
       "fbStatus": 200,
       "fbLatencyMs": 3285,
-      "latencyMs": 3285
-    },
-    {
-      "host": "223.70.110.3",
-      "port": 24900,
-      "proxy": "223.70.110.3:24900",
-      "country": "CN",
-      "org": "China Mobile Communications Corporation",
-      "mobile": false,
-      "verified": true,
-      "verifiedAt": "2026-12-05T15:25:35.660880Z",
-      "checkedAt": "2026-12-05T15:25:35.660880Z",
-      "fbStatus": 200,
-      "fbLatencyMs": 5648,
-      "latencyMs": 5648
+      "latencyMs": 3126,
+      "probeStatus": 200,
+      "score": 1.87
     },
     {
       "host": "42.116.226.92",
@@ -764,6 +696,94 @@
       "latencyMs": 3598,
       "probeStatus": 200,
       "score": 1.4
+    },
+    {
+      "host": "154.18.255.118",
+      "port": 1111,
+      "proxy": "154.18.255.118:1111",
+      "verified": true,
+      "verifiedAt": "2026-12-05T17:18:21.671Z",
+      "checkedAt": "2026-12-05T17:18:21.671Z",
+      "latencyMs": 2116,
+      "probeStatus": 200,
+      "score": 2.88
+    },
+    {
+      "host": "111.119.162.248",
+      "port": 10917,
+      "proxy": "111.119.162.248:10917",
+      "verified": true,
+      "verifiedAt": "2026-12-05T17:18:30.017Z",
+      "checkedAt": "2026-12-05T17:18:30.017Z",
+      "latencyMs": 7166,
+      "probeStatus": 200,
+      "score": -2.17
+    },
+    {
+      "host": "203.150.128.9",
+      "port": 8080,
+      "proxy": "203.150.128.9:8080",
+      "verified": true,
+      "verifiedAt": "2026-12-05T17:18:36.156Z",
+      "checkedAt": "2026-12-05T17:18:36.156Z",
+      "latencyMs": 5537,
+      "probeStatus": 200,
+      "score": -0.54
+    },
+    {
+      "host": "203.8.223.254",
+      "port": 3000,
+      "proxy": "203.8.223.254:3000",
+      "verified": true,
+      "verifiedAt": "2026-12-05T17:18:38.358Z",
+      "checkedAt": "2026-12-05T17:18:38.358Z",
+      "latencyMs": 3275,
+      "probeStatus": 200,
+      "score": 1.73
+    },
+    {
+      "host": "45.135.95.185",
+      "port": 3128,
+      "proxy": "45.135.95.185:3128",
+      "verified": true,
+      "verifiedAt": "2026-12-05T17:18:39.938Z",
+      "checkedAt": "2026-12-05T17:18:39.938Z",
+      "latencyMs": 4866,
+      "probeStatus": 200,
+      "score": 0.13
+    },
+    {
+      "host": "36.50.92.181",
+      "port": 8080,
+      "proxy": "36.50.92.181:8080",
+      "verified": true,
+      "verifiedAt": "2026-12-05T17:18:45.734Z",
+      "checkedAt": "2026-12-05T17:18:45.734Z",
+      "latencyMs": 1352,
+      "probeStatus": 200,
+      "score": 3.65
+    },
+    {
+      "host": "126.209.107.11",
+      "port": 8080,
+      "proxy": "126.209.107.11:8080",
+      "verified": true,
+      "verifiedAt": "2026-12-05T17:18:46.089Z",
+      "checkedAt": "2026-12-05T17:18:46.089Z",
+      "latencyMs": 2466,
+      "probeStatus": 200,
+      "score": 2.53
+    },
+    {
+      "host": "191.102.109.113",
+      "port": 999,
+      "proxy": "191.102.109.113:999",
+      "verified": true,
+      "verifiedAt": "2026-12-05T17:18:49.265Z",
+      "checkedAt": "2026-12-05T17:18:49.265Z",
+      "latencyMs": 6476,
+      "probeStatus": 200,
+      "score": -1.48
     }
   ]
 }
