@@ -597,7 +597,11 @@ async function fallbackRaw(url, payload, headers, deadline) {
   const timeout = () => Math.max(3000, Math.min(FB_EXIT_TIMEOUT_MS, deadline - Date.now()));
   let last = null;
 
-  if (!fbDirectBlocked()) {
+  // Render's own IP is a datacenter address the provider throttles, and this
+  // deployment is meant to leave through residential exits only. Direct is a
+  // last resort for the case where the farm has nothing to hand out — never a
+  // reason to make every caller wait.
+  if (!fbDirectBlocked() && farm.candidates().length === 0) {
     try {
       const r = await fetch(url, {
         method: 'POST', headers, body,
@@ -607,7 +611,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
       if (r.ok && hasAnswer(text)) return { ok: true, status: r.status, text };
       if (!r.ok) fbNoteDirect(r.status);
       last = { ok: false, status: r.status, text };
-    } catch { /* residential exits below */ }
+    } catch { /* nothing else to try */ }
   }
 
   const tried = new Set();
@@ -627,7 +631,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
 
     let inflight = 0;
     const launch = async () => {
-      if (done || inflight >= 6) return;
+      if (done || inflight >= Number(process.env.FALLBACK_INFLIGHT || 12)) return;
       const e = fbAcquire(tried);
       if (!e) {
         // Everything is leased or capped; wait for one to free up.
@@ -665,12 +669,12 @@ async function fallbackRaw(url, payload, headers, deadline) {
       if (!done) { const t = setTimeout(launch, 0); t.unref?.(); }
     };
 
-    launch(); launch(); launch();
+    launch(); launch(); launch(); launch();
     // Staggered hedges: cheap (a socket each), and they turn a lucky-late exit
     // into a ~4 s answer instead of a 30 s walk through dead ones. The pool is
     // re-scraped continuously, so spending a few exits to answer fast is the
     // right trade.
-    for (const at of [500, 1000, 1600, 2400, 3400, 4600]) {
+    for (const at of [300, 600, 1000, 1500, 2100, 2800, 3600]) {
       const t = setTimeout(() => { if (!done) launch(); }, at);
       t.unref?.();
     }
