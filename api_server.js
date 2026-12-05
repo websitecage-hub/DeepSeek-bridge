@@ -470,10 +470,10 @@ function fallbackPayload(body, anthropic) {
   return payload;
 }
 
-// The fallback provider caps each egress IP (one reply every ~45 s, plus a
-// daily count). A refusal from this host's own address therefore says nothing
-// about the residential exits, and it is worth remembering so the next request
-// does not spend a round trip on it.
+// The fallback provider allows one reply every ~45 s per egress IP, so an exit
+// is a scarce resource that must be leased, not raced: two concurrent requests
+// racing the same exit just make each other fail. `FB_BUSY` holds exits in use;
+// `FB_CAPPED` holds exits the provider refused until its window passes.
 let FB_DIRECT_BLOCKED_UNTIL = 0;
 const FB_DIRECT_BLOCK_MS = Number(process.env.FALLBACK_DIRECT_BLOCK_MS || 45000);
 const fbDirectBlocked = () => Date.now() < FB_DIRECT_BLOCKED_UNTIL;
@@ -481,26 +481,28 @@ function fbNoteDirect(status) {
   if (status === 402 || status === 429 || status === 403) FB_DIRECT_BLOCKED_UNTIL = Date.now() + FB_DIRECT_BLOCK_MS;
 }
 
-// Per-exit cap bookkeeping for the fallback provider (kept separate from the
-// farm's DeepSeek cooldowns: an exit capped by the provider is still a fine
-// exit for DeepSeek).
+const FB_BUSY = new Set();
 const FB_CAPPED = new Map();
-const FB_CAP_MS = Number(process.env.FALLBACK_CAP_MS || 45000);
+const FB_CAP_MS = Number(process.env.FALLBACK_CAP_MS || 50000);
+const FB_DEAD_MS = Number(process.env.FALLBACK_DEAD_MS || 300000);
 const fbCapped = (proxy) => (FB_CAPPED.get(proxy) || 0) > Date.now();
-function fbMarkCapped(proxy) { if (proxy) FB_CAPPED.set(proxy, Date.now() + FB_CAP_MS); }
+function fbMarkCapped(proxy, ms = FB_CAP_MS) { if (proxy) FB_CAPPED.set(proxy, Date.now() + ms); }
 
-/** Residential exits to race for one fallback request. */
-function fallbackRoutes(n, tag) {
-  const out = [];
-  if (process.env.FALLBACK_PROXY === '0') return out;
-  const used = new Set();
-  for (let i = 0; i < n; i++) {
-    const e = farm.pick(tag + '#' + i + '#' + Math.floor(Math.random() * 1e6));
-    if (!e || used.has(e.proxy) || fbCapped(e.proxy)) continue;
-    used.add(e.proxy);
-    out.push(e);
-  }
-  return out;
+/** Lease one idle exit, never one this request already tried. */
+function fbAcquire(exclude) {
+  const list = farm.candidates().filter((e) =>
+    !fbCapped(e.proxy) && !FB_BUSY.has(e.proxy) && !(exclude && exclude.has(e.proxy)));
+  if (!list.length) return null;
+  // Random rather than round-robin: consecutive requests then land on distinct
+  // IPs instead of marching through the pool in the same order.
+  const e = list[Math.floor(Math.random() * list.length)];
+  FB_BUSY.add(e.proxy);
+  return e;
+}
+function fbRelease(e, ms) {
+  if (!e) return;
+  FB_BUSY.delete(e.proxy);
+  if (ms) fbMarkCapped(e.proxy, ms);
 }
 
 /** Normalise a fetch body or a node stream into an async iterator of Buffers. */
@@ -517,123 +519,123 @@ function asChunks(streamLike) {
   };
 }
 
+const fbSleep = (ms) => new Promise((r) => { const t = setTimeout(r, Math.max(0, ms)); t.unref?.(); });
+const hasChoices = (text) => /"choices"\s*:\s*\[/.test(text || '');
+
 /**
- * First successful buffered completion across every route. Free tiers cap per
- * IP, so a request refused on one route is usually served by another; the first
- * valid answer wins and the rest are ignored.
+ * Buffered completion from the fallback provider. The instance's own egress is
+ * tried first when it is not capped (it is the fastest route), then one leased
+ * residential exit at a time until the deadline, so a burst of parallel
+ * requests each gets its own IP instead of fighting over the same one.
  */
-async function fallbackRaw(url, payload, headers) {
+async function fallbackRaw(url, payload, headers, deadline) {
   const body = JSON.stringify(payload);
-  const attempts = [];
-  const labels = [];
+  let last = null;
 
   if (!fbDirectBlocked()) {
-    labels.push('');
-    attempts.push(fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS) })
-      .then(async (r) => {
-        const text = await r.text().catch(() => '');
-        if (!r.ok) { fbNoteDirect(r.status); return { ok: false, status: r.status, text }; }
-        return { ok: true, status: r.status, text };
-      })
-      .catch(() => null));
-  }
-  for (const e of fallbackRoutes(Number(process.env.FALLBACK_FANOUT || 4), 'fbr')) {
-    labels.push(e.proxy);
-    attempts.push(httpRequest({
-      method: 'POST', url, headers, body,
-      upstream: { host: e.host, port: e.port },
-      timeout: FALLBACK_TIMEOUT_MS,
-    })
-      .then((r) => {
-        const ok = r.status >= 200 && r.status < 300;
-        if (r.status === 402 || r.status === 429) fbMarkCapped(e.proxy);
-        return { ok, status: r.status, text: r.text };
-      })
-      .catch(() => null));
-  }
-
-  if (!attempts.length) return { ok: false, status: 0, text: 'no fallback route configured' };
-
-  return await new Promise((resolve) => {
-    let pending = attempts.length;
-    let settled = false;
-    let last = null;
-    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
-    attempts.forEach((p, i) => {
-      p.then((v) => {
-        if (settled) return;
-        if (v && v.ok && /"choices"/.test(v.text || '')) return done(v);
-        if (v) last = v;
-        if (--pending === 0) done(last || { ok: false, status: 0, text: 'no fallback route answered' });
-      }, () => {
-        if (settled) return;
-        if (--pending === 0) done(last || { ok: false, status: 0, text: 'no fallback route answered' });
+    try {
+      const r = await fetch(url, {
+        method: 'POST', headers, body,
+        signal: AbortSignal.timeout(Math.max(5000, Math.min(FALLBACK_TIMEOUT_MS, deadline - Date.now()))),
       });
-    });
-  });
+      const text = await r.text().catch(() => '');
+      if (r.ok && hasChoices(text)) return { ok: true, status: r.status, text };
+      if (!r.ok) fbNoteDirect(r.status);
+      last = { ok: false, status: r.status, text };
+    } catch { /* residential exits below */ }
+  }
+
+  const tried = new Set();
+  while (Date.now() < deadline) {
+    const e = fbAcquire(tried);
+    if (!e) { await fbSleep(Math.min(1500, Math.max(200, deadline - Date.now()))); continue; }
+    tried.add(e.proxy);
+    try {
+      const r = await httpRequest({
+        method: 'POST', url, headers, body,
+        upstream: { host: e.host, port: e.port },
+        timeout: Math.max(5000, Math.min(20000, deadline - Date.now())),
+      });
+      if (r.status >= 200 && r.status < 300 && hasChoices(r.text)) {
+        fbRelease(e, FB_CAP_MS);
+        return { ok: true, status: r.status, text: r.text };
+      }
+      fbRelease(e, r.status === 402 || r.status === 429 ? FB_CAP_MS : FB_DEAD_MS);
+      last = { ok: false, status: r.status, text: r.text };
+    } catch (err) {
+      fbRelease(e, FB_DEAD_MS);
+      last = { ok: false, status: 0, text: String((err && err.message) || err) };
+    }
+  }
+  return last || { ok: false, status: 0, text: 'no fallback route answered' };
 }
 
 /**
- * Stream the provider straight through, rewriting its chunk shape to the one
- * this bridge promises (model name, `reasoning` -> `reasoning_content`).
- * Returns false when every route refuses, so the caller can buffer instead.
+ * Stream the provider straight through on one leased exit, rewriting its chunk
+ * shape to the one this bridge promises (model name, `reasoning` ->
+ * `reasoning_content`). Returns false when no route answers in time, so the
+ * caller can buffer instead.
  */
-async function fallbackStream(body, res, model) {
+async function fallbackStream(body, res, model, deadline) {
   const headers = { 'content-type': 'application/json', accept: 'text/event-stream' };
   if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
   const payload = { ...fallbackPayload(body, false), stream: true };
   const text = JSON.stringify(payload);
-  const routes = [];
+
+  let win = null;
+  let leased = null;
 
   if (!fbDirectBlocked()) {
-    routes.push((async () => {
+    try {
       const r = await fetch(FALLBACK_URL, {
-        method: 'POST', headers, body: text, signal: AbortSignal.timeout(FALLBACK_TIMEOUT_MS),
+        method: 'POST', headers, body: text,
+        signal: AbortSignal.timeout(Math.max(5000, Math.min(FALLBACK_TIMEOUT_MS, deadline - Date.now()))),
       });
-      if (!r.ok) {
-        fbNoteDirect(r.status);
+      if (r.ok && r.body) win = { iter: asChunks(r.body), socket: null };
+      else {
+        if (!r.ok) fbNoteDirect(r.status);
         try { await r.text(); } catch {}
-        throw new Error('direct ' + r.status);
       }
-      return { iter: asChunks(r.body) };
-    })());
+    } catch { /* residential exits below */ }
   }
-  for (const e of fallbackRoutes(Number(process.env.FALLBACK_STREAM_FANOUT || 4), 'fbs')) {
-    routes.push((async () => {
+
+  const tried = new Set();
+  while (!win && Date.now() < deadline) {
+    const e = fbAcquire(tried);
+    if (!e) { await fbSleep(Math.min(1200, Math.max(200, deadline - Date.now()))); continue; }
+    tried.add(e.proxy);
+    try {
       const s = await httpStream({
         method: 'POST', url: FALLBACK_URL, headers, body: text,
-        upstream: { host: e.host, port: e.port }, timeout: FALLBACK_TIMEOUT_MS,
+        upstream: { host: e.host, port: e.port },
+        timeout: Math.max(5000, Math.min(20000, deadline - Date.now())),
       });
-      return { iter: asChunks(s.body), socket: s.socket };
-    })().catch((err) => {
-      if (err && (err.status === 402 || err.status === 429)) fbMarkCapped(e.proxy);
-      throw err;
-    }));
+      win = { iter: asChunks(s.body), socket: s.socket };
+      leased = e;
+    } catch (err) {
+      fbRelease(e, err && (err.status === 402 || err.status === 429) ? FB_CAP_MS : FB_DEAD_MS);
+    }
   }
-  if (!routes.length) return false;
-
-  let win;
-  try { win = await Promise.any(routes); } catch { return false; }
-  for (const r of routes) {
-    r.then((x) => { if (x && x !== win && x.socket) { try { x.socket.destroy(); } catch {} } }, () => {});
-  }
+  if (!win) return false;
 
   const it = win.iter[Symbol.asyncIterator]();
   let first;
   try {
     first = await Promise.race([
       it.next(),
-      new Promise((resolve) => { const t = setTimeout(() => resolve(null), Number(process.env.FALLBACK_STREAM_HEAD_MS || 9000)); t.unref?.(); }),
+      new Promise((resolve) => { const t = setTimeout(() => resolve(null), Number(process.env.FALLBACK_STREAM_HEAD_MS || 12000)); t.unref?.(); }),
     ]);
   } catch { first = null; }
   if (!first || first.done) {
     try { win.socket && win.socket.destroy(); } catch {}
+    if (leased) fbRelease(leased, FB_DEAD_MS);
     return false;
   }
   // A 200 carrying a JSON error body is a refusal, not a stream.
   const headText = first.value.toString('utf8');
-  if (!/^data:/m.test(headText) && /"error"|"status"\s*:\s*4\d\d/.test(headText)) {
+  if (!/^data:/m.test(headText) && /"error"|"status"\s*:\s*4\d\d|Free limit/i.test(headText)) {
     try { win.socket && win.socket.destroy(); } catch {}
+    if (leased) fbRelease(leased, FB_CAP_MS);
     return false;
   }
 
@@ -673,7 +675,10 @@ async function fallbackStream(body, res, model) {
       pump(value);
     }
   } catch { /* upstream cut mid-stream: keep what was delivered */ }
-  finally { try { win.socket && win.socket.destroy(); } catch {} }
+  finally {
+    try { win.socket && win.socket.destroy(); } catch {}
+    if (leased) fbRelease(leased, FB_CAP_MS);
+  }
   res.end();
   return sawData;
 }
@@ -686,14 +691,15 @@ async function fallbackChat(body, res, anthropic = false) {
 
   // Streaming callers get the provider's own SSE immediately; only a refusal
   // (free-tier cap on this IP) drops back to the buffered proxied request.
+  const deadline = Date.now() + Number(process.env.FALLBACK_TOTAL_MS || 45000);
   if (stream) {
-    try { if (await fallbackStream(body, res, model)) return; } catch { /* buffered below */ }
+    try { if (await fallbackStream(body, res, model, deadline)) return; } catch { /* buffered below */ }
     if (res.headersSent) return;
   }
 
   let r;
   try {
-    r = await fallbackRaw(FALLBACK_URL, fallbackPayload(body, anthropic), headers);
+    r = await fallbackRaw(FALLBACK_URL, fallbackPayload(body, anthropic), headers, deadline);
   } catch (e) {
     const message = 'fallback upstream unreachable: ' + String((e && e.message) || e).slice(0, 160);
     if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
