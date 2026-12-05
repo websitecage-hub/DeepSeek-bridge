@@ -692,8 +692,10 @@ async function fallbackRaw(payloadFor, deadline) {
           fbNoteDirect(rt.id, hint ? Math.min(120000, hint * 1000) : rt.capMs);
         }
         last = { ok: false, status: r.status, text };
+        if (FB_DEBUG) console.log('[fb] direct ' + rt.id + ' ' + r.status + ' ' + (Date.now() - t1) + 'ms ' + String(text).replace(/\s+/g, ' ').slice(0, 70));
       } catch (err) {
         last = { ok: false, status: 0, text: String((err && err.message) || err) };
+        if (FB_DEBUG) console.log('[fb] direct ' + rt.id + ' ERR ' + (Date.now() - t1) + 'ms ' + String((err && err.message) || err).slice(0, 70));
       }
     };
 
