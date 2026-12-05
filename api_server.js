@@ -13,6 +13,8 @@
 'use strict';
 
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const { Readable } = require('stream');
 const { DeepSeekClient } = require('./lib/dsclient');
@@ -23,6 +25,12 @@ const farm = require('./lib/proxyfarm');
 const registry = require('./lib/registry');
 const { HifManager } = require('./lib/hif');
 const { DeepSeekAuth } = require('./lib/dsauth');
+
+// The chat frontend served at GET /app. Read once; a missing file must not
+// take the API down, so it degrades to the JSON status body.
+const APP_HTML = (() => {
+  try { return fs.readFileSync(path.join(__dirname, 'public', 'app.html')); } catch { return null; }
+})();
 
 const PORT = Number(process.env.PORT || 8080);
 const DS_BASE = process.env.DS_BASE || 'https://chat.deepseek.com/api/v0';
@@ -1171,32 +1179,38 @@ const server = http.createServer(async (req, res) => {
     // Uptime monitors (UptimeRobot and friends) poll these. They are
     // answer-only on purpose: no registry init, no token probe, no network, so
     // a keep-alive ping can never be the thing that makes the service slow.
-    if (path === '/health' || path === '/app') {
+    if (path === '/health') {
       const f = farm.status();
       const body = {
         ok: true, status: 'ok', app: 'deepseek-web-bridge',
         uptime_s: Math.floor(process.uptime()),
         farm: { total: f.total, fresh: f.fresh, scanning: f.scanning },
       };
-      if (req.method === 'POST') return sendJson(res, 200, { ...body, ping: 'pong' });
       if (req.method === 'HEAD') {
         const buf = Buffer.from(JSON.stringify(body));
         res.writeHead(200, { 'content-type': 'application/json', 'content-length': buf.length });
         return res.end();
       }
-      if (req.method === 'GET') {
-        if (path === '/app' && (req.headers.accept || '').includes('text/html')) {
-          const html = `<!doctype html><meta charset="utf-8"><title>deepseek-web-bridge</title>`
-            + `<style>body{font:16px/1.5 system-ui;margin:3rem auto;max-width:40rem;padding:0 1rem}</style>`
-            + `<h1>deepseek-web-bridge</h1><p>Status: <b>ok</b> &middot; uptime ${body.uptime_s}s &middot; ${f.fresh}/${f.total} residential exits</p>`
-            + `<p><code>POST /v1/chat/completions</code> &middot; <code>POST /v1/messages</code> &middot; <code>GET /v1/models</code> &middot; <code>GET /healthz</code></p>`;
-          const buf = Buffer.from(html);
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': buf.length });
-          return res.end(buf);
-        }
-        return sendJson(res, 200, body);
-      }
+      if (req.method === 'POST') return sendJson(res, 200, { ...body, ping: 'pong' });
       return sendJson(res, 200, body);
+    }
+    // The chat UI. Monitors that only need a 200 can use /health; a browser (or
+    // anyone hitting /app) gets the real frontend.
+    if (path === '/app' || path === '/app/') {
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end();
+      }
+      if (req.method === 'POST') return sendJson(res, 200, { ok: true, app: 'deepseek-web-bridge', ping: 'pong' });
+      if (APP_HTML) {
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': APP_HTML.length,
+          'cache-control': 'no-cache',
+        });
+        return res.end(APP_HTML);
+      }
+      return sendJson(res, 200, { ok: true, app: 'deepseek-web-bridge', ui: 'missing public/app.html' });
     }
     if (path === '/proxyz') {
       const d = proxypool.read();
