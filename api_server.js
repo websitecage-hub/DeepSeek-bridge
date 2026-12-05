@@ -1492,6 +1492,24 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, r.token ? 200 : 401, { ok: !!r.token, mode: r.mode, code: r.code, msg: r.msg });
         }
       }
+      // Diagnostic: one direct (no proxy) request from this instance. Used to
+      // check whether a provider accepts the datacenter egress at all.
+      if (path === '/admin/direct' && req.method === 'POST') {
+        const body = await readBody(req);
+        const t0 = Date.now();
+        try {
+          const r = await fetch(body.url, {
+            method: body.method || 'POST',
+            headers: { 'content-type': 'application/json', ...(body.headers || {}) },
+            body: body.body ? (typeof body.body === 'string' ? body.body : JSON.stringify(body.body)) : undefined,
+            signal: AbortSignal.timeout(Math.min(30000, body.timeout || 20000)),
+          });
+          const text = await r.text();
+          return sendJson(res, 200, { status: r.status, ms: Date.now() - t0, text: text.slice(0, 900) });
+        } catch (e) {
+          return sendJson(res, 200, { status: 0, ms: Date.now() - t0, error: String((e && e.message) || e) });
+        }
+      }
       return sendJson(res, 404, { error: { message: 'unknown admin route' } });
     }
 
