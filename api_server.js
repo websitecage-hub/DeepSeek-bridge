@@ -750,7 +750,7 @@ async function fallbackRaw(payloadFor, deadline) {
       if (routes[1]) { const t = setTimeout(() => { if (!done) directOne(routes[1]); }, 900); t.unref?.(); }
     }
     // Proxy hedges only if the direct lane has not answered in ~1.4 s.
-    const hedgeAt = routes.length ? 1400 : 0;
+    const hedgeAt = routes.length ? 900 : 0;
     const h0 = setTimeout(() => { if (!done) { launch(); launch(); launch(); launch(); } }, hedgeAt); h0.unref?.();
     for (const at of [300, 600, 1000, 1500, 2100, 2800, 3600]) {
       const t = setTimeout(() => { if (!done) launch(); }, hedgeAt + at);
