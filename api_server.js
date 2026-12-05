@@ -87,6 +87,23 @@ const HIF = new Map();    // laneId -> HifManager
 const FALLBACK_URL = process.env.FALLBACK_URL || '';
 const FALLBACK_KEY = process.env.FALLBACK_KEY || '';
 const FALLBACK_MODEL = process.env.FALLBACK_MODEL || 'openai';
+const FB_UA = process.env.FALLBACK_UA
+  || 'Mozilla/5.0 (Linux; Android 10; TECNO KE5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+/** Browser-shaped headers shared by every fallback request. */
+function fbHeaders(extra) {
+  return {
+    'content-type': 'application/json',
+    'accept': 'text/event-stream, application/json;q=0.9, */*;q=0.8',
+    'accept-language': 'en-IN,en;q=0.9',
+    'user-agent': FB_UA,
+    'origin': new URL(FALLBACK_URL).origin,
+    'referer': new URL(FALLBACK_URL).origin + '/',
+    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+    'sec-ch-ua-mobile': '?1',
+    'sec-ch-ua-platform': '"Android"',
+    ...(extra || {}),
+  };
+}
 const FALLBACK_TIMEOUT_MS = Number(process.env.FALLBACK_TIMEOUT_MS || 180000);
 // A slow exit is a failed exit: cut it loose quickly so the next leased IP gets
 // the request before the caller gives up.
@@ -504,9 +521,11 @@ function fbAcquire(exclude) {
   const list = farm.candidates().filter((e) =>
     !fbCapped(e.proxy) && !FB_BUSY.has(e.proxy) && !(exclude && exclude.has(e.proxy)));
   if (!list.length) return null;
-  // Random rather than round-robin: consecutive requests then land on distinct
-  // IPs instead of marching through the pool in the same order.
-  const e = list[Math.floor(Math.random() * list.length)];
+  // Fastest quarter first: a dead-but-reachable exit costs a full timeout, so
+  // the probe latency measured by the farm is the best predictor of TTFB.
+  list.sort((a, b) => (a.latencyMs || 9000) - (b.latencyMs || 9000));
+  const best = list.slice(0, Math.max(3, Math.ceil(list.length * 0.25)));
+  const e = best[Math.floor(Math.random() * best.length)];
   FB_BUSY.add(e.proxy);
   return e;
 }
@@ -541,6 +560,7 @@ const hasChoices = (text) => /"choices"\s*:\s*\[/.test(text || '');
  */
 async function fallbackRaw(url, payload, headers, deadline) {
   const body = JSON.stringify(payload);
+  const timeout = () => Math.max(3000, Math.min(FB_EXIT_TIMEOUT_MS, deadline - Date.now()));
   let last = null;
 
   if (!fbDirectBlocked()) {
@@ -557,28 +577,53 @@ async function fallbackRaw(url, payload, headers, deadline) {
   }
 
   const tried = new Set();
-  while (Date.now() < deadline) {
-    const e = fbAcquire(tried);
-    if (!e) { await fbSleep(Math.min(1500, Math.max(200, deadline - Date.now()))); continue; }
-    tried.add(e.proxy);
-    try {
-      const r = await httpRequest({
-        method: 'POST', url, headers, body,
-        upstream: { host: e.host, port: e.port },
-        timeout: Math.max(3000, Math.min(FB_EXIT_TIMEOUT_MS, deadline - Date.now())),
-      });
-      if (r.status >= 200 && r.status < 300 && hasChoices(r.text)) {
-        fbRelease(e, FB_CAP_MS);
-        return { ok: true, status: r.status, text: r.text };
+  // Hedged, not sequential: the first exit gets a head start, and two more are
+  // added if it is still thinking. A slow-but-alive exit otherwise costs the
+  // caller a full timeout before the next one is even tried.
+  return await new Promise((resolve) => {
+    let done = false;
+    let active = 0;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+
+    const launch = async () => {
+      if (done) return;
+      const e = fbAcquire(tried);
+      if (!e) {
+        // Everything is leased or capped; wait for one to free up.
+        if (!done) { const t = setTimeout(launch, 700); t.unref?.(); }
+        return;
       }
-      fbRelease(e, r.status === 402 || r.status === 429 ? FB_CAP_MS : FB_DEAD_MS);
-      last = { ok: false, status: r.status, text: r.text };
-    } catch (err) {
-      fbRelease(e, FB_DEAD_MS);
-      last = { ok: false, status: 0, text: String((err && err.message) || err) };
-    }
-  }
-  return last || { ok: false, status: 0, text: 'no fallback route answered' };
+      tried.add(e.proxy);
+      active++;
+      try {
+        const r = await httpRequest({
+          method: 'POST', url, headers, body,
+          upstream: { host: e.host, port: e.port },
+          timeout: timeout(),
+        });
+        if (r.status >= 200 && r.status < 300 && hasChoices(r.text)) {
+          fbRelease(e, FB_CAP_MS);
+          return finish({ ok: true, status: r.status, text: r.text });
+        }
+        fbRelease(e, r.status === 402 || r.status === 429 ? FB_CAP_MS : FB_DEAD_MS);
+        last = { ok: false, status: r.status, text: r.text };
+      } catch (err) {
+        fbRelease(e, FB_DEAD_MS);
+        last = { ok: false, status: 0, text: String((err && err.message) || err) };
+      } finally {
+        active--;
+      }
+      if (!done) { const t = setTimeout(launch, 0); t.unref?.(); }
+    };
+
+    launch();
+    const h1 = setTimeout(() => { if (!done) launch(); }, 2500); h1.unref?.();
+    const h2 = setTimeout(() => { if (!done) launch(); }, 5500); h2.unref?.();
+    const cap = setTimeout(() => {
+      finish(last || { ok: false, status: 0, text: 'no fallback route answered in time' });
+    }, Math.max(1000, deadline - Date.now()));
+    cap.unref?.();
+  });
 }
 
 /**
@@ -588,7 +633,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
  * caller can buffer instead.
  */
 async function fallbackStream(body, res, model, deadline) {
-  const headers = { 'content-type': 'application/json', accept: 'text/event-stream' };
+  const headers = fbHeaders();
   if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
   const payload = { ...fallbackPayload(body, false), stream: true };
   const text = JSON.stringify(payload);
@@ -697,7 +742,7 @@ async function fallbackStream(body, res, model, deadline) {
 async function fallbackChat(body, res, anthropic = false) {
   const model = body.model || 'deepseek-chat';
   const stream = anthropic ? false : !!body.stream;
-  const headers = { 'content-type': 'application/json' };
+  const headers = fbHeaders();
   if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
 
   // Streaming callers get the provider's own SSE immediately; only a refusal
