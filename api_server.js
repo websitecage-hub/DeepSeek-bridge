@@ -692,7 +692,10 @@ async function fallbackChat(body, res, anthropic = false) {
   // Streaming callers get the provider's own SSE immediately; only a refusal
   // (free-tier cap on this IP) drops back to the buffered proxied request.
   const deadline = Date.now() + Number(process.env.FALLBACK_TOTAL_MS || 45000);
-  if (stream) {
+  // Native SSE is opportunistic. Most free providers rate-limit the stream
+  // route much harder than the buffered one, so by default fetch the answer
+  // in one call and re-emit it as SSE; that keeps the stream fast and complete.
+  if (stream && process.env.FALLBACK_STREAM === '1') {
     try { if (await fallbackStream(body, res, model, deadline)) return; } catch { /* buffered below */ }
     if (res.headersSent) return;
   }
