@@ -80,6 +80,9 @@ const FALLBACK_URL = process.env.FALLBACK_URL || '';
 const FALLBACK_KEY = process.env.FALLBACK_KEY || '';
 const FALLBACK_MODEL = process.env.FALLBACK_MODEL || 'openai';
 const FALLBACK_TIMEOUT_MS = Number(process.env.FALLBACK_TIMEOUT_MS || 180000);
+// A slow exit is a failed exit: cut it loose quickly so the next leased IP gets
+// the request before the caller gives up.
+const FB_EXIT_TIMEOUT_MS = Number(process.env.FALLBACK_EXIT_TIMEOUT_MS || 7000);
 
 function hifFor(acct) {
   let m = HIF.get(acct.id);
@@ -536,7 +539,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
     try {
       const r = await fetch(url, {
         method: 'POST', headers, body,
-        signal: AbortSignal.timeout(Math.max(5000, Math.min(FALLBACK_TIMEOUT_MS, deadline - Date.now()))),
+        signal: AbortSignal.timeout(Math.max(3000, Math.min(8000, deadline - Date.now()))),
       });
       const text = await r.text().catch(() => '');
       if (r.ok && hasChoices(text)) return { ok: true, status: r.status, text };
@@ -554,7 +557,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
       const r = await httpRequest({
         method: 'POST', url, headers, body,
         upstream: { host: e.host, port: e.port },
-        timeout: Math.max(5000, Math.min(20000, deadline - Date.now())),
+        timeout: Math.max(3000, Math.min(FB_EXIT_TIMEOUT_MS, deadline - Date.now())),
       });
       if (r.status >= 200 && r.status < 300 && hasChoices(r.text)) {
         fbRelease(e, FB_CAP_MS);
@@ -589,7 +592,7 @@ async function fallbackStream(body, res, model, deadline) {
     try {
       const r = await fetch(FALLBACK_URL, {
         method: 'POST', headers, body: text,
-        signal: AbortSignal.timeout(Math.max(5000, Math.min(FALLBACK_TIMEOUT_MS, deadline - Date.now()))),
+        signal: AbortSignal.timeout(Math.max(3000, Math.min(8000, deadline - Date.now()))),
       });
       if (r.ok && r.body) win = { iter: asChunks(r.body), socket: null };
       else {
@@ -608,7 +611,7 @@ async function fallbackStream(body, res, model, deadline) {
       const s = await httpStream({
         method: 'POST', url: FALLBACK_URL, headers, body: text,
         upstream: { host: e.host, port: e.port },
-        timeout: Math.max(5000, Math.min(20000, deadline - Date.now())),
+        timeout: Math.max(3000, Math.min(FB_EXIT_TIMEOUT_MS, deadline - Date.now())),
       });
       win = { iter: asChunks(s.body), socket: s.socket };
       leased = e;
