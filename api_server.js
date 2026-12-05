@@ -107,7 +107,7 @@ function fbHeaders(extra) {
 const FALLBACK_TIMEOUT_MS = Number(process.env.FALLBACK_TIMEOUT_MS || 180000);
 // A slow exit is a failed exit: cut it loose quickly so the next leased IP gets
 // the request before the caller gives up.
-const FB_EXIT_TIMEOUT_MS = Number(process.env.FALLBACK_EXIT_TIMEOUT_MS || 7000);
+const FB_EXIT_TIMEOUT_MS = Number(process.env.FALLBACK_EXIT_TIMEOUT_MS || 4500);
 
 function hifFor(acct) {
   let m = HIF.get(acct.id);
@@ -617,8 +617,12 @@ async function fallbackRaw(url, payload, headers, deadline) {
     };
 
     launch();
-    const h1 = setTimeout(() => { if (!done) launch(); }, 2500); h1.unref?.();
-    const h2 = setTimeout(() => { if (!done) launch(); }, 5500); h2.unref?.();
+    // Staggered hedges: cheap (a socket each), and they turn a lucky-late exit
+    // into a ~5 s answer instead of a 30 s walk through dead ones.
+    for (const at of [800, 1600, 2800, 4000, 5500]) {
+      const t = setTimeout(() => { if (!done) launch(); }, at);
+      t.unref?.();
+    }
     const cap = setTimeout(() => {
       finish(last || { ok: false, status: 0, text: 'no fallback route answered in time' });
     }, Math.max(1000, deadline - Date.now()));
