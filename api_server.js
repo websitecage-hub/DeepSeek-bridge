@@ -643,6 +643,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
           method: 'POST', url, headers, body,
           upstream: { host: e.host, port: e.port },
           sidecar: FB_SIDECAR,
+          connectTimeout: Number(process.env.FALLBACK_CONNECT_TIMEOUT_MS || 2600),
           timeout: timeout(),
         });
         if (r.status >= 200 && r.status < 300 && hasAnswer(r.text)) {
