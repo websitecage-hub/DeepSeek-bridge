@@ -111,7 +111,11 @@ function fbHeaders(extra) {
 const FALLBACK_TIMEOUT_MS = Number(process.env.FALLBACK_TIMEOUT_MS || 180000);
 // A slow exit is a failed exit: cut it loose quickly so the next leased IP gets
 // the request before the caller gives up.
-const FB_EXIT_TIMEOUT_MS = Number(process.env.FALLBACK_EXIT_TIMEOUT_MS || 4500);
+// A free provider needs ~3 s to generate, so an exit that dies at 4.5 s is
+// often a slow-but-good one. The sockets are cheap and they overlap, so the
+// timeout is generous; the hedge schedule is what keeps latency down.
+const FB_EXIT_TIMEOUT_MS = Number(process.env.FALLBACK_EXIT_TIMEOUT_MS || 8000);
+const FB_DEBUG = process.env.FALLBACK_DEBUG === '1';
 
 function hifFor(acct) {
   let m = HIF.get(acct.id);
@@ -613,10 +617,17 @@ async function fallbackRaw(url, payload, headers, deadline) {
   return await new Promise((resolve) => {
     let done = false;
     let active = 0;
-    const finish = (v) => { if (!done) { done = true; resolve(v); } };
-
-    const launch = async () => {
+    const t0 = Date.now();
+    const finish = (v) => {
       if (done) return;
+      done = true;
+      if (FB_DEBUG) console.log('[fb] winner after ' + (Date.now() - t0) + 'ms, ' + tried.size + ' exits tried');
+      resolve(v);
+    };
+
+    let inflight = 0;
+    const launch = async () => {
+      if (done || inflight >= 6) return;
       const e = fbAcquire(tried);
       if (!e) {
         // Everything is leased or capped; wait for one to free up.
@@ -625,6 +636,8 @@ async function fallbackRaw(url, payload, headers, deadline) {
       }
       tried.add(e.proxy);
       active++;
+      inflight++;
+      const t1 = Date.now();
       try {
         const r = await httpRequest({
           method: 'POST', url, headers, body,
@@ -645,14 +658,18 @@ async function fallbackRaw(url, payload, headers, deadline) {
         last = { ok: false, status: 0, text: String((err && err.message) || err) };
       } finally {
         active--;
+        inflight--;
+        if (FB_DEBUG) console.log('[fb] ' + e.proxy + ' ' + (last ? last.status : '?') + ' ' + (Date.now() - t1) + 'ms');
       }
       if (!done) { const t = setTimeout(launch, 0); t.unref?.(); }
     };
 
-    launch();
+    launch(); launch(); launch();
     // Staggered hedges: cheap (a socket each), and they turn a lucky-late exit
-    // into a ~5 s answer instead of a 30 s walk through dead ones.
-    for (const at of [800, 1600, 2800, 4000, 5500]) {
+    // into a ~4 s answer instead of a 30 s walk through dead ones. The pool is
+    // re-scraped continuously, so spending a few exits to answer fast is the
+    // right trade.
+    for (const at of [500, 1000, 1600, 2400, 3400, 4600]) {
       const t = setTimeout(() => { if (!done) launch(); }, at);
       t.unref?.();
     }
@@ -1059,6 +1076,12 @@ async function handleChat(req, res) {
   }
 
   if (FALLBACK_URL && dsGated()) return fallbackChat(body, res);
+  // A revoked token is already known: do not pay for the retry dance again.
+  if (FALLBACK_URL && TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
+      && (TOKEN_CHECK.data.code === 40003 || TOKEN_CHECK.data.code === 40002)) {
+    DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+    return fallbackChat(body, res);
+  }
 
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
@@ -1139,6 +1162,11 @@ async function handleMessages(req, res) {
     return noLane(res, true);
   }
   if (FALLBACK_URL && dsGated()) return fallbackChat(body, res, true);
+  if (FALLBACK_URL && TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
+      && (TOKEN_CHECK.data.code === 40003 || TOKEN_CHECK.data.code === 40002)) {
+    DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+    return fallbackChat(body, res, true);
+  }
 
   const model = body.model || 'deepseek-chat';
   const opts = laneOptions(body, model);
@@ -1433,13 +1461,38 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+/**
+ * Ask DeepSeek once per boot whether the stored token is still alive. A dead
+ * token cannot be repaired from here, so parking the lane up front is the
+ * difference between a 12 s first request and a 3 s one.
+ */
+async function probeLaneAtBoot(round = 0) {
+  try {
+    if (dsGated()) return;
+    const acct = await pickAccount();
+    if (!acct) return;
+    const st = await tokenStatus(acct);
+    if (st && st.valid === true) { console.log('[auth] lane token is alive'); return; }
+    if (st && st.valid === false && (st.code === 40003 || st.code === 40002)) {
+      DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+      console.error('[auth] stored token is revoked (code ' + st.code + '); DeepSeek parked, fallback serving');
+      return;
+    }
+    if (round < 4) {
+      const t = setTimeout(() => probeLaneAtBoot(round + 1), 30000);
+      t.unref?.();
+    }
+  } catch { /* not fatal */ }
+}
+
 server.listen(PORT, () => {
   console.log(`api_server listening on :${PORT}`);
   farm.start();
   // Probe the lane as soon as the sidecar and farm are up: if the stored token
   // is dead, park it now rather than making the first visitor wait for a
   // timeout that cannot succeed. Then settle into a slow keepalive.
-  setTimeout(() => keepaliveLanes().catch(() => {}), Number(process.env.TOKEN_BOOT_PROBE_S || 12) * 1000).unref();
+  setTimeout(() => probeLaneAtBoot().catch(() => {}), Number(process.env.TOKEN_BOOT_PROBE_S || 12) * 1000).unref();
+  setTimeout(() => keepaliveLanes().catch(() => {}), 120_000).unref();
   setInterval(() => keepaliveLanes().catch(() => {}), Math.max(1, KEEPALIVE_HOURS) * 3600_000).unref();
 });
 
