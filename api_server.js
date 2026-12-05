@@ -1168,6 +1168,36 @@ const server = http.createServer(async (req, res) => {
         uptime_s: Math.floor(process.uptime()),
       });
     }
+    // Uptime monitors (UptimeRobot and friends) poll these. They are
+    // answer-only on purpose: no registry init, no token probe, no network, so
+    // a keep-alive ping can never be the thing that makes the service slow.
+    if (path === '/health' || path === '/app') {
+      const f = farm.status();
+      const body = {
+        ok: true, status: 'ok', app: 'deepseek-web-bridge',
+        uptime_s: Math.floor(process.uptime()),
+        farm: { total: f.total, fresh: f.fresh, scanning: f.scanning },
+      };
+      if (req.method === 'POST') return sendJson(res, 200, { ...body, ping: 'pong' });
+      if (req.method === 'HEAD') {
+        const buf = Buffer.from(JSON.stringify(body));
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': buf.length });
+        return res.end();
+      }
+      if (req.method === 'GET') {
+        if (path === '/app' && (req.headers.accept || '').includes('text/html')) {
+          const html = `<!doctype html><meta charset="utf-8"><title>deepseek-web-bridge</title>`
+            + `<style>body{font:16px/1.5 system-ui;margin:3rem auto;max-width:40rem;padding:0 1rem}</style>`
+            + `<h1>deepseek-web-bridge</h1><p>Status: <b>ok</b> &middot; uptime ${body.uptime_s}s &middot; ${f.fresh}/${f.total} residential exits</p>`
+            + `<p><code>POST /v1/chat/completions</code> &middot; <code>POST /v1/messages</code> &middot; <code>GET /v1/models</code> &middot; <code>GET /healthz</code></p>`;
+          const buf = Buffer.from(html);
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': buf.length });
+          return res.end(buf);
+        }
+        return sendJson(res, 200, body);
+      }
+      return sendJson(res, 200, body);
+    }
     if (path === '/proxyz') {
       const d = proxypool.read();
       await ensureRegistry();
