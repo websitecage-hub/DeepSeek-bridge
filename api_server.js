@@ -659,7 +659,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
       } finally {
         active--;
         inflight--;
-        if (FB_DEBUG) console.log('[fb] ' + e.proxy + ' ' + (last ? last.status : '?') + ' ' + (Date.now() - t1) + 'ms');
+        if (FB_DEBUG) console.log('[fb] ' + e.proxy + ' ' + (last ? last.status : '?') + ' ' + (Date.now() - t1) + 'ms ' + String((last && last.text) || '').replace(/\s+/g, ' ').slice(0, 70));
       }
       if (!done) { const t = setTimeout(launch, 0); t.unref?.(); }
     };
