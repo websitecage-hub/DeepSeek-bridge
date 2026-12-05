@@ -537,10 +537,12 @@ function fbAcquire(exclude) {
   const list = farm.candidates().filter((e) =>
     !fbCapped(e.proxy) && !FB_BUSY.has(e.proxy) && !(exclude && exclude.has(e.proxy)));
   if (!list.length) return null;
-  // Fastest quarter first: a dead-but-reachable exit costs a full timeout, so
-  // the probe latency measured by the farm is the best predictor of TTFB.
-  list.sort((a, b) => (a.latencyMs || 9000) - (b.latencyMs || 9000));
-  const best = list.slice(0, Math.max(3, Math.ceil(list.length * 0.25)));
+  // Freshest first, then fastest. Free exits die within minutes, so "verified
+  // 40 seconds ago" predicts a live tunnel far better than any latency figure —
+  // and a live tunnel is most of the battle.
+  const at = (e) => Date.parse(e.verifiedAt || e.checkedAt || 0) || 0;
+  list.sort((a, b) => (at(b) - at(a)) || ((a.latencyMs || 9000) - (b.latencyMs || 9000)));
+  const best = list.slice(0, Math.max(4, Math.ceil(list.length * 0.3)));
   const e = best[Math.floor(Math.random() * best.length)];
   FB_BUSY.add(e.proxy);
   return e;
@@ -652,6 +654,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
         });
         if (r.status >= 200 && r.status < 300 && hasAnswer(r.text)) {
           fbRelease(e, FB_CAP_MS);
+          if (FB_DEBUG) console.log('[fb] ok ' + e.proxy + ' ' + (Date.now() - t1) + 'ms');
           return finish({ ok: true, status: r.status, text: r.text });
         }
         // A throttled or empty 200 still spends this exit's window.
