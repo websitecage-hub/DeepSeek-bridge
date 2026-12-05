@@ -56,6 +56,10 @@ const DS_TOTAL_BUDGET_MS = Number(process.env.DS_TOTAL_BUDGET_MS || 40000);
 // request only adds latency. Park the lane for a while and answer from the
 // fallback; one request probes again when the window ends.
 const DS_CHALLENGE_COOLDOWN_MS = Number(process.env.DS_CHALLENGE_COOLDOWN_MS || 600000);
+// A revoked token (40003) fails identically on every exit and cannot be fixed
+// without a fresh login. Re-probing it every 15 minutes only taxes one caller,
+// so park the lane for much longer and let the fallback serve.
+const DS_INVALID_COOLDOWN_MS = Number(process.env.DS_INVALID_COOLDOWN_MS || 6 * 60 * 60 * 1000);
 let DS_GATE_UNTIL = 0;
 let DS_FAILS = 0;
 const dsGated = () => Date.now() < DS_GATE_UNTIL;
@@ -186,7 +190,11 @@ async function keepaliveLanes() {
           console.log('[auth] token refreshed');
         } else if (r.code === 40003 || r.code === 40002) {
           console.error('[auth] token rejected on keepalive; re-login');
-          await reloginLane(acct);
+          const back = await reloginLane(acct).catch(() => null);
+          if (!(back && back.token)) {
+            DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+            console.error('[auth] no replacement token; parking the DeepSeek lane');
+          }
         } else {
           console.log(`[auth] keepalive ok (code=${r.code == null ? '?' : r.code})`);
         }
@@ -509,6 +517,10 @@ function fbNoteDirect(status) {
   if (status === 402 || status === 429 || status === 403) FB_DIRECT_BLOCKED_UNTIL = Date.now() + FB_DIRECT_BLOCK_MS;
 }
 
+// The Go sidecar gives fallback traffic a real Chrome TLS/HTTP2 fingerprint.
+// Optional: a plain TLS tunnel is faster on some exits, so it is a knob.
+const FB_SIDECAR = process.env.FALLBACK_SIDECAR === '1' ? (SIDECAR || null) : null;
+
 const FB_BUSY = new Set();
 const FB_CAPPED = new Map();
 const FB_CAP_MS = Number(process.env.FALLBACK_CAP_MS || 50000);
@@ -553,6 +565,24 @@ const fbSleep = (ms) => new Promise((r) => { const t = setTimeout(r, Math.max(0,
 const hasChoices = (text) => /"choices"\s*:\s*\[/.test(text || '');
 
 /**
+ * A 200 from a free provider is not automatically an answer: throttles and
+ * upstream hiccups come back as a valid JSON envelope with empty content.
+ * Accepting those would hand the caller a blank reply, so require real text.
+ */
+function hasAnswer(text) {
+  if (!text) return false;
+  try {
+    const d = JSON.parse(text);
+    const c = d && Array.isArray(d.choices) ? d.choices[0] : null;
+    const m = c && (c.message || c.delta);
+    const body = m && (m.content || m.reasoning_content || m.reasoning);
+    return typeof body === 'string' && body.trim().length > 0;
+  } catch {
+    return /"(?:content|reasoning_content)"\s*:\s*"[^"\\]/.test(text);
+  }
+}
+
+/**
  * Buffered completion from the fallback provider. The instance's own egress is
  * tried first when it is not capped (it is the fastest route), then one leased
  * residential exit at a time until the deadline, so a burst of parallel
@@ -570,7 +600,7 @@ async function fallbackRaw(url, payload, headers, deadline) {
         signal: AbortSignal.timeout(Math.max(3000, Math.min(8000, deadline - Date.now()))),
       });
       const text = await r.text().catch(() => '');
-      if (r.ok && hasChoices(text)) return { ok: true, status: r.status, text };
+      if (r.ok && hasAnswer(text)) return { ok: true, status: r.status, text };
       if (!r.ok) fbNoteDirect(r.status);
       last = { ok: false, status: r.status, text };
     } catch { /* residential exits below */ }
@@ -599,13 +629,16 @@ async function fallbackRaw(url, payload, headers, deadline) {
         const r = await httpRequest({
           method: 'POST', url, headers, body,
           upstream: { host: e.host, port: e.port },
+          sidecar: FB_SIDECAR,
           timeout: timeout(),
         });
-        if (r.status >= 200 && r.status < 300 && hasChoices(r.text)) {
+        if (r.status >= 200 && r.status < 300 && hasAnswer(r.text)) {
           fbRelease(e, FB_CAP_MS);
           return finish({ ok: true, status: r.status, text: r.text });
         }
-        fbRelease(e, r.status === 402 || r.status === 429 ? FB_CAP_MS : FB_DEAD_MS);
+        // A throttled or empty 200 still spends this exit's window.
+        const soft = r.status === 402 || r.status === 429 || (r.status >= 200 && r.status < 300);
+        fbRelease(e, soft ? FB_CAP_MS : FB_DEAD_MS);
         last = { ok: false, status: r.status, text: r.text };
       } catch (err) {
         fbRelease(e, FB_DEAD_MS);
@@ -1077,6 +1110,12 @@ async function handleChat(req, res) {
     }
     if (acct) registry.reportFailure(acct, e);
     noteDsFailure();
+    if ((e && e.name === 'TokenInvalid') || /40003|INVALID_TOKEN|signed out/i.test(String((e && e.message) || e))) {
+      // Nobody can hand back a working token from here, so stop paying for the
+      // probe: the fallback answers until an operator supplies new credentials.
+      DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+      console.error('[api] DeepSeek token is revoked; fallback only for ' + Math.round(DS_INVALID_COOLDOWN_MS / 3600000) + 'h');
+    }
     if (FALLBACK_URL && !res.headersSent) {
       console.error('[api] DeepSeek lane failed (' + String((e && e.message) || e).slice(0, 120) + '); using fallback');
       return fallbackChat(body, res);
@@ -1219,7 +1258,12 @@ const server = http.createServer(async (req, res) => {
         lanes,
         farm: farm.status(),
         ds_gate: { gated: dsGated(), fails: DS_FAILS, until: DS_GATE_UNTIL ? new Date(DS_GATE_UNTIL).toISOString() : null },
-        fallback: FALLBACK_URL ? { enabled: true, model: FALLBACK_MODEL } : { enabled: false },
+        fallback: FALLBACK_URL ? {
+          enabled: true, model: FALLBACK_MODEL,
+          busy: FB_BUSY.size,
+          capped: [...FB_CAPPED.values()].filter((t) => t > Date.now()).length,
+          direct_blocked: fbDirectBlocked(),
+        } : { enabled: false },
         proxy_country: PROXY_COUNTRY,
         egress: route ? `${route.host}:${route.port}` : 'direct',
         egress_isp: route ? route.isp || null : null,
@@ -1246,7 +1290,7 @@ const server = http.createServer(async (req, res) => {
     }
     // The chat UI. Monitors that only need a 200 can use /health; a browser (or
     // anyone hitting /app) gets the real frontend.
-    if (path === '/app' || path === '/app/') {
+    if (path === '/app' || path === '/app/' || path === '/' || path === '/index.html') {
       if (req.method === 'HEAD') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end();
@@ -1392,8 +1436,10 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`api_server listening on :${PORT}`);
   farm.start();
-  // First keepalive after the instance settles, then on a slow interval.
-  setTimeout(() => keepaliveLanes().catch(() => {}), 90_000).unref();
+  // Probe the lane as soon as the sidecar and farm are up: if the stored token
+  // is dead, park it now rather than making the first visitor wait for a
+  // timeout that cannot succeed. Then settle into a slow keepalive.
+  setTimeout(() => keepaliveLanes().catch(() => {}), Number(process.env.TOKEN_BOOT_PROBE_S || 12) * 1000).unref();
   setInterval(() => keepaliveLanes().catch(() => {}), Math.max(1, KEEPALIVE_HOURS) * 3600_000).unref();
 });
 
