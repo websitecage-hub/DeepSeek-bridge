@@ -86,55 +86,6 @@ function withDeadline(promise, ms, label) {
 }
 const HIF = new Map();    // laneId -> HifManager
 
-// A keyless OpenAI-compatible fallback keeps the public endpoint answering when
-// DeepSeek soft-blocks the bridge's egress (HTTP 202). Off unless configured.
-const FALLBACK_URL = process.env.FALLBACK_URL || '';
-const FALLBACK_KEY = process.env.FALLBACK_KEY || '';
-const FALLBACK_MODEL = process.env.FALLBACK_MODEL || 'openai';
-// Second keyless provider. Its free window is independent of the first, so the
-// two together serve roughly twice as many requests per minute from this IP.
-const FALLBACK_URL_2 = process.env.FALLBACK_URL_2 || 'https://api.llm7.io/v1/chat/completions';
-const FALLBACK_MODEL_2 = process.env.FALLBACK_MODEL_2 || 'gpt-oss:20b';
-const FB_UA = process.env.FALLBACK_UA
-  || 'Mozilla/5.0 (Linux; Android 10; TECNO KE5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
-/** Browser-shaped headers shared by every fallback request. */
-/** Browser-shaped headers for an arbitrary endpoint. */
-function fbHeadersFor(url, accept) {
-  const origin = new URL(url).origin;
-  return {
-    'content-type': 'application/json',
-    'accept': accept || 'application/json, text/event-stream;q=0.9, */*;q=0.8',
-    'accept-language': 'en-IN,en;q=0.9',
-    'user-agent': FB_UA,
-    'origin': origin,
-    'referer': origin + '/',
-    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
-    'sec-ch-ua-mobile': '?1',
-    'sec-ch-ua-platform': '"Android"',
-  };
-}
-function fbHeaders(extra) {
-  return {
-    'content-type': 'application/json',
-    'accept': 'text/event-stream, application/json;q=0.9, */*;q=0.8',
-    'accept-language': 'en-IN,en;q=0.9',
-    'user-agent': FB_UA,
-    'origin': new URL(FALLBACK_URL).origin,
-    'referer': new URL(FALLBACK_URL).origin + '/',
-    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
-    'sec-ch-ua-mobile': '?1',
-    'sec-ch-ua-platform': '"Android"',
-    ...(extra || {}),
-  };
-}
-const FALLBACK_TIMEOUT_MS = Number(process.env.FALLBACK_TIMEOUT_MS || 180000);
-// A slow exit is a failed exit: cut it loose quickly so the next leased IP gets
-// the request before the caller gives up.
-// A free provider needs ~3 s to generate, so an exit that dies at 4.5 s is
-// often a slow-but-good one. The sockets are cheap and they overlap, so the
-// timeout is generous; the hedge schedule is what keeps latency down.
-const FB_EXIT_TIMEOUT_MS = Number(process.env.FALLBACK_EXIT_TIMEOUT_MS || 8000);
-const FB_DEBUG = process.env.FALLBACK_DEBUG === '1';
 
 function hifFor(acct) {
   let m = HIF.get(acct.id);
@@ -508,452 +459,6 @@ function anthropicToOpenAI(body) {
   return messages;
 }
 
-function fallbackPayload(body, anthropic) {
-  if (anthropic) {
-    return {
-      model: body.model || FALLBACK_MODEL,
-      messages: anthropicToOpenAI(body),
-      max_tokens: body.max_tokens || 1024,
-      stream: false,
-    };
-  }
-  const payload = {
-    model: body.model || FALLBACK_MODEL,
-    messages: Array.isArray(body.messages) ? body.messages : [],
-    // Always buffered: the stream the caller asked for is re-emitted locally.
-    stream: false,
-  };
-  for (const k of ['temperature', 'top_p', 'max_tokens', 'stop', 'presence_penalty', 'frequency_penalty', 'seed']) {
-    if (body[k] != null) payload[k] = body[k];
-  }
-  return payload;
-}
-
-// The fallback provider allows one reply every ~45 s per egress IP, so an exit
-// is a scarce resource that must be leased, not raced: two concurrent requests
-// racing the same exit just make each other fail. `FB_BUSY` holds exits in use;
-// `FB_CAPPED` holds exits the provider refused until its window passes.
-const FB_DIRECT_BLOCKED = new Map(); // provider id -> not-before
-const FB_DIRECT_BLOCK_MS = Number(process.env.FALLBACK_DIRECT_BLOCK_MS || 45000);
-const FB_CAP2_MS = Number(process.env.FALLBACK_CAP2_MS || 65000);
-const fbDirectBlocked = (id) => {
-  if (id) return (FB_DIRECT_BLOCKED.get(id) || 0) > Date.now();
-  return [...FB_DIRECT_BLOCKED.values()].some((t) => t > Date.now());
-};
-function fbNoteDirect(id, ms = FB_DIRECT_BLOCK_MS) {
-  if (typeof id === 'string') FB_DIRECT_BLOCKED.set(id, Date.now() + ms);
-}
-
-// The Go sidecar gives fallback traffic a real Chrome TLS/HTTP2 fingerprint.
-// Optional: a plain TLS tunnel is faster on some exits, so it is a knob.
-const FB_SIDECAR = process.env.FALLBACK_SIDECAR === '1' ? (SIDECAR || null) : null;
-
-const FB_BUSY = new Set();
-// Exits that have actually answered a completion. Their tunnel is known good,
-// so they are preferred over freshly scraped strangers: blindly fanning out
-// over unproven exits burns a dozen of them per answer and starves the pool.
-const FB_OK = new Map(); // proxy -> { at, ms }
-const FB_OK_TTL_MS = Number(process.env.FALLBACK_OK_TTL_MS || 30 * 60 * 1000);
-const FB_CAPPED = new Map();
-const FB_CAP_MS = Number(process.env.FALLBACK_CAP_MS || 50000);
-const FB_DEAD_MS = Number(process.env.FALLBACK_DEAD_MS || 300000);
-const fbCapped = (proxy) => (FB_CAPPED.get(proxy) || 0) > Date.now();
-function fbMarkCapped(proxy, ms = FB_CAP_MS) { if (proxy) FB_CAPPED.set(proxy, Date.now() + ms); }
-
-/** Lease one idle exit, never one this request already tried. */
-function fbAcquire(exclude) {
-  const now = Date.now();
-  const all = farm.all().filter((e) =>
-    !fbCapped(e.proxy) && !FB_BUSY.has(e.proxy) && !(exclude && exclude.has(e.proxy)));
-  if (!all.length) return null;
-
-  // Tier 1: exits that already answered. Fastest historically first; they are
-  // handed out one at a time, so a healthy proven exit is never raced.
-  const proven = all
-    .map((e) => ({ e, h: FB_OK.get(e.proxy) }))
-    .filter((x) => x.h && now - x.h.at < FB_OK_TTL_MS)
-    .sort((a, b) => a.h.ms - b.h.ms);
-  if (proven.length) {
-    const e = proven[0].e;
-    FB_BUSY.add(e.proxy);
-    return e;
-  }
-
-  // Tier 2: strangers. Freshest first, then fastest — a recently verified
-  // tunnel is likelier to still be up than a fast one verified long ago.
-  const at = (e) => Date.parse(e.verifiedAt || e.checkedAt || 0) || 0;
-  const fresh = farm.candidates().filter((e) =>
-    !fbCapped(e.proxy) && !FB_BUSY.has(e.proxy) && !(exclude && exclude.has(e.proxy)));
-  if (!fresh.length) return null;
-  fresh.sort((a, b) => (at(b) - at(a)) || ((a.latencyMs || 9000) - (b.latencyMs || 9000)));
-  const best = fresh.slice(0, Math.max(4, Math.ceil(fresh.length * 0.3)));
-  const e = best[Math.floor(Math.random() * best.length)];
-  FB_BUSY.add(e.proxy);
-  return e;
-}
-function fbRelease(e, ms) {
-  if (!e) return;
-  FB_BUSY.delete(e.proxy);
-  if (ms) fbMarkCapped(e.proxy, ms);
-}
-
-/** Normalise a fetch body or a node stream into an async iterator of Buffers. */
-function asChunks(streamLike) {
-  if (!streamLike) return null;
-  if (typeof streamLike[Symbol.asyncIterator] === 'function') return streamLike;
-  const reader = streamLike.getReader();
-  return {
-    [Symbol.asyncIterator]() { return this; },
-    async next() {
-      const { done, value } = await reader.read();
-      return done ? { done: true, value: undefined } : { done: false, value: Buffer.from(value) };
-    },
-  };
-}
-
-const fbSleep = (ms) => new Promise((r) => { const t = setTimeout(r, Math.max(0, ms)); t.unref?.(); });
-const hasChoices = (text) => /"choices"\s*:\s*\[/.test(text || '');
-
-/**
- * A 200 from a free provider is not automatically an answer: throttles and
- * upstream hiccups come back as a valid JSON envelope with empty content.
- * Accepting those would hand the caller a blank reply, so require real text.
- */
-function hasAnswer(text) {
-  if (!text) return false;
-  try {
-    const d = JSON.parse(text);
-    const c = d && Array.isArray(d.choices) ? d.choices[0] : null;
-    const m = c && (c.message || c.delta);
-    const body = m && (m.content || m.reasoning_content || m.reasoning);
-    return typeof body === 'string' && body.trim().length > 0;
-  } catch {
-    return /"(?:content|reasoning_content)"\s*:\s*"[^"\\]/.test(text);
-  }
-}
-
-/**
- * Buffered completion from the fallback provider. The instance's own egress is
- * tried first when it is not capped (it is the fastest route), then one leased
- * residential exit at a time until the deadline, so a burst of parallel
- * requests each gets its own IP instead of fighting over the same one.
- */
-async function fallbackRaw(payloadFor, deadline) {
-  // Provider ladder. Both free providers accept this instance's own egress --
-  // they meter it (one reply per window per IP) but they do not block it -- so
-  // the fast path is a direct call with no proxy in the middle. Each provider
-  // has its own window, which doubles the free capacity before a single socket
-  // has to be spent on a residential exit.
-  const routes = [];
-  if (!fbDirectBlocked('pollinations')) {
-    routes.push({
-      id: 'pollinations', url: FALLBACK_URL, model: FALLBACK_MODEL,
-      headers: fbHeaders(), capMs: FB_CAP_MS,
-    });
-  }
-  if (!fbDirectBlocked('llm7')) {
-    routes.push({
-      id: 'llm7', url: FALLBACK_URL_2, model: FALLBACK_MODEL_2,
-      headers: fbHeadersFor(FALLBACK_URL_2, 'application/json'), capMs: FB_CAP2_MS,
-    });
-  }
-
-  let last = null;
-
-  return await new Promise((resolve) => {
-    let done = false;
-    let inflight = 0;
-    let provenSeen = false;
-    const t0 = Date.now();
-    const tried = new Set();
-    const finish = (v) => {
-      if (done) return;
-      done = true;
-      if (FB_DEBUG) console.log('[fb] winner after ' + (Date.now() - t0) + 'ms, ' + tried.size + ' exits tried');
-      resolve(v);
-    };
-
-    // --- direct attempts: staggered, fastest provider first ------------------
-    const directOne = async (rt) => {
-      const t1 = Date.now();
-      try {
-        const r = await fetch(rt.url, {
-          method: 'POST', headers: rt.headers, body: JSON.stringify(payloadFor(rt.model)),
-          signal: AbortSignal.timeout(Math.max(2500, Math.min(7000, deadline - Date.now()))),
-        });
-        const text = await r.text().catch(() => '');
-        if (r.status >= 200 && r.status < 300 && hasAnswer(text)) {
-          if (FB_DEBUG) console.log('[fb] direct ok ' + rt.id + ' ' + (Date.now() - t1) + 'ms');
-          return finish({ ok: true, status: r.status, text });
-        }
-        if (r.status === 402 || r.status === 429) {
-          // Respect the provider's own retry hint when it gives one.
-          const hint = Number((text.match(/retry in (\d+)/i) || [])[1]);
-          fbNoteDirect(rt.id, hint ? Math.min(120000, hint * 1000) : rt.capMs);
-        }
-        last = { ok: false, status: r.status, text };
-        if (FB_DEBUG) console.log('[fb] direct ' + rt.id + ' ' + r.status + ' ' + (Date.now() - t1) + 'ms ' + String(text).replace(/\s+/g, ' ').slice(0, 70));
-      } catch (err) {
-        last = { ok: false, status: 0, text: String((err && err.message) || err) };
-        if (FB_DEBUG) console.log('[fb] direct ' + rt.id + ' ERR ' + (Date.now() - t1) + 'ms ' + String((err && err.message) || err).slice(0, 70));
-      }
-    };
-
-    // --- leased residential exits -------------------------------------------
-    const launch = async () => {
-      const limit = provenSeen && Date.now() - t0 < 6000 ? 1 : Number(process.env.FALLBACK_INFLIGHT || 12);
-      if (done || inflight >= limit) {
-        if (!done && inflight < Number(process.env.FALLBACK_INFLIGHT || 12)) {
-          const t = setTimeout(launch, 600); t.unref?.();
-        }
-        return;
-      }
-      const e = fbAcquire(tried);
-      if (!e) {
-        if (!done) { const t = setTimeout(launch, 700); t.unref?.(); }
-        return;
-      }
-      tried.add(e.proxy);
-      inflight++;
-      if (FB_OK.has(e.proxy)) provenSeen = true;
-      const t1 = Date.now();
-      try {
-        const r = await httpRequest({
-          method: 'POST', url: FALLBACK_URL, headers: fbHeaders(), body: JSON.stringify(payloadFor(FALLBACK_MODEL)),
-          upstream: { host: e.host, port: e.port },
-          sidecar: FB_SIDECAR,
-          connectTimeout: Number(process.env.FALLBACK_CONNECT_TIMEOUT_MS || 2600),
-          timeout: Math.max(3000, Math.min(FB_EXIT_TIMEOUT_MS, deadline - Date.now())),
-        });
-        if (r.status >= 200 && r.status < 300 && hasAnswer(r.text)) {
-          FB_OK.set(e.proxy, { at: Date.now(), ms: Date.now() - t1 });
-          fbRelease(e, FB_CAP_MS);
-          if (FB_DEBUG) console.log('[fb] ok ' + e.proxy + ' ' + (Date.now() - t1) + 'ms');
-          return finish({ ok: true, status: r.status, text: r.text });
-        }
-        const soft = r.status === 402 || r.status === 429 || (r.status >= 200 && r.status < 300);
-        fbRelease(e, soft ? FB_CAP_MS : FB_DEAD_MS);
-        last = { ok: false, status: r.status, text: r.text };
-      } catch (err) {
-        fbRelease(e, FB_DEAD_MS);
-        last = { ok: false, status: 0, text: String((err && err.message) || err) };
-      } finally {
-        inflight--;
-        if (FB_DEBUG) console.log('[fb] ' + e.proxy + ' ' + (last ? last.status : '?') + ' ' + (Date.now() - t1) + 'ms ' + String((last && last.text) || '').replace(/\s+/g, ' ').slice(0, 60));
-      }
-      if (!done) { const t = setTimeout(launch, 0); t.unref?.(); }
-    };
-
-    // Direct first: it answers in well under a second when the window is open.
-    if (routes.length) {
-      directOne(routes[0]);
-      if (routes[1]) { const t = setTimeout(() => { if (!done) directOne(routes[1]); }, 900); t.unref?.(); }
-    }
-    // Proxy hedges only if the direct lane has not answered in ~1.4 s.
-    const hedgeAt = routes.length ? 900 : 0;
-    const h0 = setTimeout(() => { if (!done) { launch(); launch(); launch(); launch(); } }, hedgeAt); h0.unref?.();
-    for (const at of [300, 600, 1000, 1500, 2100, 2800, 3600]) {
-      const t = setTimeout(() => { if (!done) launch(); }, hedgeAt + at);
-      t.unref?.();
-    }
-    const cap = setTimeout(() => {
-      finish(last || { ok: false, status: 0, text: 'no fallback route answered in time' });
-    }, Math.max(1000, deadline - Date.now()));
-    cap.unref?.();
-  });
-}
-
-/**
- * Stream the provider straight through on one leased exit, rewriting its chunk
- * shape to the one this bridge promises (model name, `reasoning` ->
- * `reasoning_content`). Returns false when no route answers in time, so the
- * caller can buffer instead.
- */
-async function fallbackStream(body, res, model, deadline) {
-  const headers = fbHeaders();
-  if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
-  const payload = { ...fallbackPayload(body, false), stream: true };
-  const text = JSON.stringify(payload);
-
-  let win = null;
-  let leased = null;
-
-  if (!fbDirectBlocked()) {
-    try {
-      const r = await fetch(FALLBACK_URL, {
-        method: 'POST', headers, body: text,
-        signal: AbortSignal.timeout(Math.max(3000, Math.min(8000, deadline - Date.now()))),
-      });
-      if (r.ok && r.body) win = { iter: asChunks(r.body), socket: null };
-      else {
-        if (!r.ok) fbNoteDirect(r.status);
-        try { await r.text(); } catch {}
-      }
-    } catch { /* residential exits below */ }
-  }
-
-  const tried = new Set();
-  while (!win && Date.now() < deadline) {
-    const e = fbAcquire(tried);
-    if (!e) { await fbSleep(Math.min(1200, Math.max(200, deadline - Date.now()))); continue; }
-    tried.add(e.proxy);
-    try {
-      const s = await httpStream({
-        method: 'POST', url: FALLBACK_URL, headers, body: text,
-        upstream: { host: e.host, port: e.port },
-        sidecar: SIDECAR || null,
-        timeout: Math.max(3000, Math.min(FB_EXIT_TIMEOUT_MS, deadline - Date.now())),
-      });
-      win = { iter: asChunks(s.body), socket: s.socket };
-      leased = e;
-    } catch (err) {
-      fbRelease(e, err && (err.status === 402 || err.status === 429) ? FB_CAP_MS : FB_DEAD_MS);
-    }
-  }
-  if (!win) return false;
-
-  const it = win.iter[Symbol.asyncIterator]();
-  let first;
-  try {
-    first = await Promise.race([
-      it.next(),
-      new Promise((resolve) => { const t = setTimeout(() => resolve(null), Number(process.env.FALLBACK_STREAM_HEAD_MS || 12000)); t.unref?.(); }),
-    ]);
-  } catch { first = null; }
-  if (!first || first.done) {
-    try { win.socket && win.socket.destroy(); } catch {}
-    if (leased) fbRelease(leased, FB_DEAD_MS);
-    return false;
-  }
-  // A 200 carrying a JSON error body is a refusal, not a stream.
-  const headText = first.value.toString('utf8');
-  if (!/^data:/m.test(headText) && /"error"|"status"\s*:\s*4\d\d|Free limit/i.test(headText)) {
-    try { win.socket && win.socket.destroy(); } catch {}
-    if (leased) fbRelease(leased, FB_CAP_MS);
-    return false;
-  }
-
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-  const dec = new TextDecoder();
-  let buf = '';
-  let sawData = false;
-  const pump = (chunk) => {
-    buf += dec.decode(chunk, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, idx).replace(/\r$/, '');
-      buf = buf.slice(idx + 1);
-      if (!line.startsWith('data:')) { if (line.trim()) res.write(line + '\n'); continue; }
-      const data = line.slice(5).trim();
-      if (data === '[DONE]') { res.write('data: [DONE]\n\n'); continue; }
-      let j;
-      try { j = JSON.parse(data); } catch { continue; }
-      j.model = model;
-      for (const c of j.choices || []) {
-        const d = c && c.delta;
-        if (d && d.reasoning != null && d.reasoning_content == null) {
-          d.reasoning_content = d.reasoning;
-          delete d.reasoning;
-        }
-      }
-      sawData = true;
-      res.write(`data: ${JSON.stringify(j)}\n\n`);
-    }
-  };
-
-  try {
-    pump(first.value);
-    for (;;) {
-      const { done, value } = await it.next();
-      if (done) break;
-      pump(value);
-    }
-  } catch { /* upstream cut mid-stream: keep what was delivered */ }
-  finally {
-    try { win.socket && win.socket.destroy(); } catch {}
-    if (leased) fbRelease(leased, FB_CAP_MS);
-  }
-  res.end();
-  return sawData;
-}
-
-async function fallbackChat(body, res, anthropic = false) {
-  const model = body.model || 'deepseek-chat';
-  const stream = anthropic ? false : !!body.stream;
-  const headers = fbHeaders();
-  if (FALLBACK_KEY) headers.authorization = 'Bearer ' + FALLBACK_KEY;
-
-  // Streaming callers get the provider's own SSE immediately; only a refusal
-  // (free-tier cap on this IP) drops back to the buffered proxied request.
-  const deadline = Date.now() + Number(process.env.FALLBACK_TOTAL_MS || 45000);
-  // Native SSE is opportunistic. Most free providers rate-limit the stream
-  // route much harder than the buffered one, so by default fetch the answer
-  // in one call and re-emit it as SSE; that keeps the stream fast and complete.
-  if (stream && process.env.FALLBACK_STREAM === '1') {
-    try { if (await fallbackStream(body, res, model, deadline)) return; } catch { /* buffered below */ }
-    if (res.headersSent) return;
-  }
-
-  let r;
-  try {
-    r = await fallbackRaw((model) => fallbackPayload({ ...body, model }, anthropic), deadline);
-  } catch (e) {
-    const message = 'fallback upstream unreachable: ' + String((e && e.message) || e).slice(0, 160);
-    if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
-    return sendJson(res, 502, { error: { message, type: 'upstream_error', code: 'fallback_unreachable' } });
-  }
-  if (!r.ok) {
-    const message = `fallback upstream ${r.status}: ${String(r.text || '').slice(0, 200)}`;
-    if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
-    return sendJson(res, 502, { error: { message, type: 'upstream_error', code: 'fallback_failed' } });
-  }
-
-  let json = null;
-  try { json = JSON.parse(r.text); } catch { /* handled below */ }
-  if (!json) {
-    const message = 'fallback returned a non-JSON body: ' + String(r.text || '').slice(0, 160);
-    if (anthropic) return sendJson(res, 502, { type: 'error', error: { type: 'api_error', message } });
-    return sendJson(res, 502, { error: { message, type: 'upstream_error', code: 'fallback_failed' } });
-  }
-
-  const msg = (json.choices && json.choices[0] && json.choices[0].message) || {};
-  const content = String(msg.content || '');
-  const reasoning = String(msg.reasoning_content || msg.reasoning || '');
-  const pt = (json.usage && json.usage.prompt_tokens) || 0;
-  const ct = (json.usage && json.usage.completion_tokens) || estimateTokens(content + reasoning);
-
-  if (anthropic) {
-    const blocks = [];
-    if (reasoning) blocks.push({ type: 'thinking', thinking: reasoning });
-    blocks.push({ type: 'text', text: content });
-    return sendJson(res, 200, {
-      id: 'msg_' + crypto.randomBytes(12).toString('hex'), type: 'message', role: 'assistant', model,
-      content: blocks, stop_reason: 'end_turn',
-      usage: { input_tokens: pt, output_tokens: ct },
-    });
-  }
-
-  const id = 'chatcmpl-' + crypto.randomBytes(12).toString('hex');
-  const created = Math.floor(Date.now() / 1000);
-  if (stream) {
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-    const chunk = (delta, finish = null) => res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
-    chunk({ role: 'assistant', content: '' });
-    for (let i = 0; i < reasoning.length; i += 24) chunk({ reasoning_content: reasoning.slice(i, i + 24) });
-    for (let i = 0; i < content.length; i += 24) chunk({ content: content.slice(i, i + 24) });
-    chunk({}, 'stop');
-    res.write('data: [DONE]\n\n');
-    return res.end();
-  }
-  const message = { role: 'assistant', content };
-  if (reasoning) message.reasoning_content = reasoning;
-  return sendJson(res, 200, {
-    id, object: 'chat.completion', created, model,
-    choices: [{ index: 0, message, finish_reason: 'stop' }],
-    usage: { prompt_tokens: pt, completion_tokens: ct, total_tokens: pt + ct },
-  });
-}
-
 /**
  * Turn an upstream failure into an HTTP status the caller can act on:
  * 401 = token dead (needs a new DEEPSEEK_TOKEN), 502 = anything else.
@@ -1153,17 +658,14 @@ async function handleChat(req, res) {
   if (!authed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
   const body = await readBody(req);
   const acct = await pickAccount();
-  if (!acct) {
-    if (FALLBACK_URL) return fallbackChat(body, res);
-    return noLane(res);
-  }
+  if (!acct) return noLane(res);
 
-  if (FALLBACK_URL && dsGated()) return fallbackChat(body, res);
+  if (dsGated()) return noLane(res);
   // A revoked token is already known: do not pay for the retry dance again.
-  if (FALLBACK_URL && TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
+  if (TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
       && (TOKEN_CHECK.data.code === 40003 || TOKEN_CHECK.data.code === 40002)) {
     DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
-    return fallbackChat(body, res);
+    return noLane(res);
   }
 
   const model = body.model || 'deepseek-chat';
@@ -1208,10 +710,6 @@ async function handleChat(req, res) {
     res.end();
   } catch (e) {
     if (e && (e.code === 'lane_busy' || e.code === 'deadline')) {
-      if (FALLBACK_URL) {
-        console.error('[api] ' + (e.code === 'deadline' ? 'lane deadline' : 'queue budget') + ' exceeded; using fallback');
-        return fallbackChat(body, res);
-      }
       return sendJson(res, 429, { error: { message: 'DeepSeek lane is busy; retry shortly', type: 'rate_limit_error', code: 'lane_busy' } });
     }
     if (acct) registry.reportFailure(acct, e);
@@ -1221,10 +719,6 @@ async function handleChat(req, res) {
       // probe: the fallback answers until an operator supplies new credentials.
       DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
       console.error('[api] DeepSeek token is revoked; fallback only for ' + Math.round(DS_INVALID_COOLDOWN_MS / 3600000) + 'h');
-    }
-    if (FALLBACK_URL && !res.headersSent) {
-      console.error('[api] DeepSeek lane failed (' + String((e && e.message) || e).slice(0, 120) + '); using fallback');
-      return fallbackChat(body, res);
     }
     if (!res.headersSent) {
       const { status, body } = upstreamError(e);
@@ -1240,15 +734,12 @@ async function handleMessages(req, res) {
   if (!authed(req)) return sendJson(res, 401, { type: 'error', error: { type: 'authentication_error', message: 'unauthorized' } });
   const body = await readBody(req);
   const acct = await pickAccount();
-  if (!acct) {
-    if (FALLBACK_URL) return fallbackChat(body, res, true);
-    return noLane(res, true);
-  }
-  if (FALLBACK_URL && dsGated()) return fallbackChat(body, res, true);
-  if (FALLBACK_URL && TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
+  if (!acct) return noLane(res, true);
+  if (dsGated()) return noLane(res, true);
+  if (TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
       && (TOKEN_CHECK.data.code === 40003 || TOKEN_CHECK.data.code === 40002)) {
     DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
-    return fallbackChat(body, res, true);
+    return noLane(res, true);
   }
 
   const model = body.model || 'deepseek-chat';
@@ -1284,18 +775,10 @@ async function handleMessages(req, res) {
     res.end();
   } catch (e) {
     if (e && (e.code === 'lane_busy' || e.code === 'deadline')) {
-      if (FALLBACK_URL) {
-        console.error('[api] ' + (e.code === 'deadline' ? 'lane deadline' : 'queue budget') + ' exceeded; using fallback');
-        return fallbackChat(body, res, true);
-      }
       return sendJson(res, 429, { type: 'error', error: { type: 'rate_limit_error', message: 'DeepSeek lane is busy; retry shortly', code: 'lane_busy' } });
     }
     if (acct) registry.reportFailure(acct, e);
     noteDsFailure();
-    if (FALLBACK_URL && !res.headersSent) {
-      console.error('[api] DeepSeek lane failed (' + String((e && e.message) || e).slice(0, 120) + '); using fallback');
-      return fallbackChat(body, res, true);
-    }
     if (!res.headersSent) {
       const { status, body } = upstreamError(e);
       sendJson(res, status, { type: 'error', error: { type: 'api_error', message: body.error.message } });
@@ -1369,12 +852,7 @@ const server = http.createServer(async (req, res) => {
         lanes,
         farm: farm.status(),
         ds_gate: { gated: dsGated(), fails: DS_FAILS, until: DS_GATE_UNTIL ? new Date(DS_GATE_UNTIL).toISOString() : null },
-        fallback: FALLBACK_URL ? {
-          enabled: true, model: FALLBACK_MODEL,
-          busy: FB_BUSY.size,
-          capped: [...FB_CAPPED.values()].filter((t) => t > Date.now()).length,
-          direct_blocked: fbDirectBlocked(),
-        } : { enabled: false },
+        fallback: { enabled: false },
         proxy_country: PROXY_COUNTRY,
         egress: route ? `${route.host}:${route.port}` : 'direct',
         egress_isp: route ? route.isp || null : null,

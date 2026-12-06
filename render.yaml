@@ -33,11 +33,6 @@ services:
         value: "6"
       - key: PROXY_FARM_TOP
         value: "8"
-      # --- keyless fallback so the endpoint answers during a 202 soft-block ---
-      - key: FALLBACK_URL
-        value: "https://text.pollinations.ai/openai"
-      - key: FALLBACK_MODEL
-        value: "openai"
       # --- durable identity: registry rehydrates across Render restarts ---
       # Set both to use a private Gist (tokenstore auto-detects gist when set);
       # leave blank to keep the local file (fine for a single always-warm box).
