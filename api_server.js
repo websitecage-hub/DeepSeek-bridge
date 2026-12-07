@@ -359,9 +359,15 @@ function laneSuccess(acct) {
 
 function clientFor(acct) {
   const upstream = upstreamFor(acct);
-  // Hard invariant: when the farm owns egress, a DS request without a verified
-  // residential proxy is refused rather than sent from Render's datacenter IP.
-  if (!upstream && process.env.ALLOW_DIRECT !== '1' && process.env.PROXY_FARM !== '0' && process.env.DS_NO_PROXY !== '1') {
+  // Only proxy-only deployments refuse a direct attempt. In hybrid mode the
+  // first attempt is deliberately direct (upstreamFor returns null for
+  // attempt 0), so the invariant must not fire there.
+  const directAllowed = process.env.ALLOW_DIRECT === '1'
+    || process.env.DS_NO_PROXY === '1'
+    || process.env.PROXY_FARM === '0'
+    || (process.env.DS_EGRESS || 'hybrid') === 'hybrid'
+    || process.env.DS_EGRESS === 'direct';
+  if (!upstream && !directAllowed) {
     throw Object.assign(new Error('no verified residential proxy available'), { code: 'no_proxy', status: 503 });
   }
   return new DeepSeekClient({
