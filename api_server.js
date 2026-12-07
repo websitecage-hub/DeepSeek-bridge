@@ -408,7 +408,7 @@ function clientFor(acct) {
     throw Object.assign(new Error('no verified residential proxy available'), { code: 'no_proxy', status: 503 });
   }
   return new DeepSeekClient({
-    token: acct.token, deviceId: acct.deviceId, timezoneOffset: acct.timezoneOffset,
+    token: acct.token, deviceId: acct.deviceId, shumeiId: acct.shumeiId, timezoneOffset: acct.timezoneOffset,
     locale: acct.locale || DS_LOCALE,
     cookies: acct.cookies || null,
     upstream, sidecar: SIDECAR, base: DS_BASE,
