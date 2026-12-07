@@ -24,6 +24,7 @@ const { request: httpRequest, stream: httpStream } = require('./lib/dshttp');
 const farm = require('./lib/proxyfarm');
 const registry = require('./lib/registry');
 const { HifManager } = require('./lib/hif');
+const captchaSolver = require('./lib/captcha');
 const { DeepSeekAuth } = require('./lib/dsauth');
 
 // The chat frontend served at GET /app. Read once; a missing file must not
@@ -440,16 +441,19 @@ async function withRetry(acct, fn) {
       const isChallenge = (e && e.name === 'ChallengeRequired') || /40303|CHALLENGE_REQUIRED|hCaptcha|captcha/i.test(msg);
       if (isChallenge && challenge + 1 < challengeBudget) {
         challenge++;
-        // The first challenge is often transient on the same exit; only start
-        // hopping if it repeats, because a token that changes country every
-        // request is exactly what DeepSeek signs out.
-        if (challenge > 1) {
-          console.error(`[api] exit challenged again; rotating for attempt ${challenge + 1}/${challengeBudget}`);
-          rotateProxy(acct, Number(process.env.PROXY_CHALLENGE_COOLDOWN_MS || 180000));
+        // Without a solver the challenge can never be answered, so replaying on
+        // the same exit only deepens the risk score. The gate is scored per
+        // device + egress, so the one move that can change the outcome is a
+        // different exit; with a solver configured, retry on the same one
+        // because the hCaptcha token is bound to it.
+        const solverReady = (() => { try { return captchaSolver.available(); } catch { return false; } })();
+        if (solverReady) {
+          console.error(`[api] exit challenged; solving on the same exit (${challenge + 1}/${challengeBudget})`);
+          await sleep(300 + Math.floor(Math.random() * 400));
         } else {
-          console.error(`[api] exit challenged; retrying on the same exit (${challenge + 1}/${challengeBudget})`);
+          console.error(`[api] exit challenged and no solver; rotating exit (${challenge + 1}/${challengeBudget})`);
+          rotateProxy(acct, Number(process.env.PROXY_CHALLENGE_COOLDOWN_MS || 180000));
         }
-        await sleep(400 + Math.floor(Math.random() * 600));
         continue;
       }
       if (isTransportError(e) && transport + 1 < transportBudget) {
