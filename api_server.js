@@ -389,6 +389,7 @@ async function withRetry(acct, fn) {
   let transport = 0;
   let challenge = 0;
   let busy = 0;
+  let busyServer = 0;
   let rateLimited = 0;
   const BUSY_ATTEMPTS = Number(process.env.LANE_BUSY_ATTEMPTS || 4);
   const RATE_ATTEMPTS = Number(process.env.LANE_RATE_ATTEMPTS || 3);
@@ -423,16 +424,28 @@ async function withRetry(acct, fn) {
         }
         throw e;
       }
+      // Server-side load: a couple of seconds is enough, and it must not cost
+      // the lane an exit.
+      if ((e && e.code === 'server_busy') || /server busy|busy hai/i.test(msg)) {
+        if (busyServer + 1 < 3) {
+          busyServer++;
+          const wait = 2000 * busyServer + Math.floor(Math.random() * 800);
+          console.error(`[api] upstream busy; waiting ${wait}ms, retry ${busyServer + 1}/3`);
+          await sleep(wait);
+          continue;
+        }
+        throw e;
+      }
       // The per-account message counter. Replaying too soon just extends the
       // penalty, so back off in seconds, not milliseconds.
       if ((e && e.code === 'rate_limit_frequent') || /too frequent|zyada aa rah/i.test(msg)) {
         if (rateLimited + 1 < RATE_ATTEMPTS) {
           rateLimited++;
-          // Measured: after the counter trips, the window clears in about 55 s
-          // and probing during it neither helps nor extends it. Wait in tens of
-          // seconds, escalating, and stay inside the request budget.
-          const wait = 25000 + 5000 * (rateLimited - 1) + Math.floor(Math.random() * 2000);
-          console.error(`[api] message counter hit; waiting ${wait}ms, retry ${rateLimited + 1}/${RATE_ATTEMPTS}`);
+          // Measured: the window clears in about 55 s and probing during it
+          // neither helps nor extends it. One wait that covers the window beats
+          // two that only graze its edge.
+          const wait = 48000 + Math.floor(Math.random() * 6000);
+          console.error(`[api] message counter hit; waiting ${Math.round(wait / 1000)}s, retry ${rateLimited + 1}/${RATE_ATTEMPTS}`);
           await sleep(wait);
           continue;
         }
