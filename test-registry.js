@@ -61,16 +61,19 @@ const OLD = { accounts: [
   await r.init();
   const lane = r.pickLane();
   const c = r.classify({ status: 429, headers: { 'retry-after': '7' }, message: 'Too Many Requests' });
-  check('classify(): 429 is rate_limited and honours Retry-After', () => {
-    assert.strictEqual(c.kind, 'muted');
+  check('classify(): 429 is a per-account quota, not lane failure', () => {
+    assert.strictEqual(c.kind, 'quota');
     assert.strictEqual(c.reason, 'rate_limited');
-    assert.ok(c.muteMs >= 6000 && c.muteMs <= 7100);
+  });
+  check('classify(): localized message counter is still a quota', () => {
+    const q = r.classify({ code: 'stream_error', message: 'deepseek stream error: {"finish_reason":"rate_limit_reached","content":"Messages zyada aa rahe hain."}' });
+    assert.strictEqual(q.kind, 'quota');
   });
   r.reportFailure(lane, { status: 429, headers: { 'retry-after': '7' }, message: 'Too Many Requests' });
-  check('reportFailure() parks the lane until mute_until', () => {
-    assert.strictEqual(lane.health.state, 'muted');
-    assert.ok(lane.health.muteUntil > Date.now());
-    assert.strictEqual(r.pickLane(), null);
+  check('reportFailure() keeps the lane healthy through a quota hit', () => {
+    assert.strictEqual(lane.health.state, 'healthy');
+    assert.strictEqual(lane.health.consecutiveFailures, 0);
+    assert.ok(r.pickLane());
   });
   await r.flush();
   r.reportSuccess(lane);

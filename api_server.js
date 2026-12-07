@@ -424,10 +424,13 @@ async function withRetry(acct, fn) {
       }
       // The per-account message counter. Replaying too soon just extends the
       // penalty, so back off in seconds, not milliseconds.
-      if ((e && e.code === 'rate_limit_frequent') || /too frequent/i.test(msg)) {
+      if ((e && e.code === 'rate_limit_frequent') || /too frequent|zyada aa rah/i.test(msg)) {
         if (rateLimited + 1 < RATE_ATTEMPTS) {
           rateLimited++;
-          const wait = 3000 * rateLimited + Math.floor(Math.random() * 1500);
+          // Measured: after the counter trips, the window clears in about 55 s
+          // and probing during it neither helps nor extends it. Wait in tens of
+          // seconds, escalating, and stay inside the request budget.
+          const wait = 25000 + 5000 * (rateLimited - 1) + Math.floor(Math.random() * 2000);
           console.error(`[api] message counter hit; waiting ${wait}ms, retry ${rateLimited + 1}/${RATE_ATTEMPTS}`);
           await sleep(wait);
           continue;
@@ -541,6 +544,9 @@ function upstreamError(e) {
   }
   if (name === 'ChallengeRequired' || /challenge|hcaptcha|captcha/i.test(msg)) {
     return { status: 502, body: { error: { message: msg, type: 'captcha_required', code: 'challenge_required' } } };
+  }
+  if ((e && e.code === 'rate_limit_frequent') || /too frequent|zyada aa rah|rate.?limit/i.test(msg)) {
+    return { status: 429, body: { error: { message: 'DeepSeek account is at its message-rate ceiling; retry shortly', type: 'rate_limit_error', code: 'rate_limited' } } };
   }
   return { status: 502, body: { error: { message: msg, type: 'upstream_error' } } };
 }
