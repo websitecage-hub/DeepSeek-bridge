@@ -318,12 +318,20 @@ async function tokenStatus(acct) {
  * Returns null (direct from Render) only if no clean proxy is available.
  */
 function upstreamFor(acct) {
-  if (process.env.DS_NO_PROXY === '1') return null;      // force direct (tests / debugging)
+  const mode = process.env.DS_EGRESS || 'hybrid';        // hybrid | direct | proxy
+  if (process.env.DS_NO_PROXY === '1' || mode === 'direct') return null;
   if (acct.proxyOverride) return acct.proxyOverride;      // explicit DS_PROXY wins
   const now = Date.now();
   const r = ROUTES.get(acct.id);
   if (r && now - r.ts < PROXY_TTL_MS) return r.upstream;
   const attempt = r ? r.attempt : 0;
+  // Render sits next door to DeepSeek, so the first attempt goes direct and is
+  // fast. Once it fails, rotateProxy() bumps attempt and the retry leaves via a
+  // residential exit, which is what the account's risk profile expects.
+  if (mode === 'hybrid' && attempt === 0) {
+    ROUTES.set(acct.id, { upstream: null, ts: now, attempt });
+    return null;
+  }
   let upstream = null;
   try {
     // The farm already excludes datacenter exits and proxies that DeepSeek
@@ -387,6 +395,20 @@ async function withRetry(acct, fn) {
         if (AUTO_LOGIN && acct && acct.credentials) {
           const r = await reloginLane(acct);
           if (r && r.token) return await fn();
+        }
+        throw e;
+      }
+      // DeepSeek runs one generation per account. A burst can still land on a
+      // session that is finishing, and the server answers parallel_chat_limit.
+      // That is a "wait and replay", not a failed turn: retry it in place
+      // without touching the exit.
+      if ((e && e.code === 'parallel_chat_limit') || /deepseek busy/i.test(msg)) {
+        if (transport + 1 < transportBudget) {
+          transport++;
+          const wait = 900 + transport * 700 + Math.floor(Math.random() * 500);
+          console.error(`[api] account busy (one live generation); waiting ${wait}ms, retry ${transport + 1}/${transportBudget}`);
+          await sleep(wait);
+          continue;
         }
         throw e;
       }
