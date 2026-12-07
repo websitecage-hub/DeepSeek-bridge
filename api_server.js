@@ -429,6 +429,9 @@ async function withRetry(acct, fn) {
     }
   }
 }
+function isChallengeError(e) {
+  return !!(e && (e.name === 'ChallengeRequired' || /40303|CHALLENGE_REQUIRED|captcha/i.test(String(e.message || ''))));
+}
 function isTransportError(e) {
   if (!e) return false;
   if (e.status === 403 || e.status === 429 || e.status >= 500) return true;
@@ -739,7 +742,10 @@ async function handleChat(req, res) {
       return sendJson(res, 429, { error: { message: 'DeepSeek lane is busy; retry shortly', type: 'rate_limit_error', code: 'lane_busy' } });
     }
     if (acct) registry.reportFailure(acct, e);
-    noteDsFailure();
+    // Only a captcha says something about the account. A slow or dead exit is
+    // already retried on a rotated proxy; parking the lane for it turns one
+    // burst into ten minutes of downtime.
+    if (isChallengeError(e)) noteDsFailure();
     if ((e && e.name === 'TokenInvalid') || /40003|INVALID_TOKEN|signed out/i.test(String((e && e.message) || e))) {
       // Nobody can hand back a working token from here, so stop paying for the
       // probe: the fallback answers until an operator supplies new credentials.
@@ -805,7 +811,7 @@ async function handleMessages(req, res) {
       return sendJson(res, 429, { type: 'error', error: { type: 'rate_limit_error', message: 'DeepSeek lane is busy; retry shortly', code: 'lane_busy' } });
     }
     if (acct) registry.reportFailure(acct, e);
-    noteDsFailure();
+    if (isChallengeError(e)) noteDsFailure();
     if (!res.headersSent) {
       const { status, body } = upstreamError(e);
       sendJson(res, status, { type: 'error', error: { type: 'api_error', message: body.error.message } });
