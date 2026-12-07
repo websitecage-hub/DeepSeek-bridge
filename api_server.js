@@ -240,6 +240,42 @@ function accountFromEnv() {
   };
 }
 
+// One DeepSeek account answers roughly ten messages a minute before its rolling
+// counter trips, so throughput scales with lanes, not with concurrency. Extra
+// accounts go in DEEPSEEK_TOKENS (comma-separated userTokens) and, ideally,
+// their own browser-minted DEEPSEEK_DEVICE_IDS: DeepSeek treats a device id as
+// a hardware fingerprint and linking several accounts to one is exactly what
+// the risk engine looks for.
+function deriveDeviceId(token) {
+  const h = crypto.createHash('sha256').update(String(token)).digest('hex');
+  return [h.slice(0, 8), h.slice(8, 12), '4' + h.slice(13, 16),
+    ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16) + h.slice(17, 20), h.slice(20, 32)].join('-');
+}
+
+function accountsFromEnv() {
+  const out = [];
+  const base = accountFromEnv();
+  if (base) out.push(base);
+  const tokens = String(process.env.DEEPSEEK_TOKENS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const devices = String(process.env.DEEPSEEK_DEVICE_IDS || '').split(',').map((s) => s.trim());
+  tokens.forEach((token, i) => {
+    const id = 'lane' + (i + 2);
+    if (out.some((a) => a.id === id || a.token === token)) return;
+    out.push({
+      ...(base || {}),
+      id,
+      token,
+      deviceId: devices[i] || deriveDeviceId(token),
+      credentials: null,
+      proxyOverride: base ? base.proxyOverride : null,
+      timezoneOffset: Number(process.env.DEEPSEEK_TZ_OFFSET || 19800),
+      locale: DS_LOCALE,
+      cookies: (base && base.cookies) || {},
+    });
+  });
+  return out;
+}
+
 /**
  * The env lane is only a bootstrap seed. After the first boot the persisted
  * registry (local file / private Gist) is authoritative, so a restarted Render
@@ -248,8 +284,8 @@ function accountFromEnv() {
 let registryReady = null;
 function ensureRegistry() {
   if (!registryReady) {
-    const seed = accountFromEnv();
-    registryReady = registry.init({ bootstrap: seed ? [seed] : [] });
+    const seeds = accountsFromEnv();
+    registryReady = registry.init({ bootstrap: seeds });
   }
   return registryReady;
 }
