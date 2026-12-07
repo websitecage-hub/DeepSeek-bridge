@@ -381,6 +381,10 @@ async function withRetry(acct, fn) {
   const challengeBudget = Number(process.env.LANE_CHALLENGE_ATTEMPTS || 5);
   let transport = 0;
   let challenge = 0;
+  let busy = 0;
+  let rateLimited = 0;
+  const BUSY_ATTEMPTS = Number(process.env.LANE_BUSY_ATTEMPTS || 4);
+  const RATE_ATTEMPTS = Number(process.env.LANE_RATE_ATTEMPTS || 3);
   let lastErr;
   while (true) {
     try {
@@ -403,10 +407,22 @@ async function withRetry(acct, fn) {
       // That is a "wait and replay", not a failed turn: retry it in place
       // without touching the exit.
       if ((e && e.code === 'parallel_chat_limit') || /deepseek busy/i.test(msg)) {
-        if (transport + 1 < transportBudget) {
-          transport++;
-          const wait = 900 + transport * 700 + Math.floor(Math.random() * 500);
-          console.error(`[api] account busy (one live generation); waiting ${wait}ms, retry ${transport + 1}/${transportBudget}`);
+        if (busy + 1 < BUSY_ATTEMPTS) {
+          busy++;
+          const wait = 1200 * busy + Math.floor(Math.random() * 600);
+          console.error(`[api] account busy (one live generation); waiting ${wait}ms, retry ${busy + 1}/${BUSY_ATTEMPTS}`);
+          await sleep(wait);
+          continue;
+        }
+        throw e;
+      }
+      // The per-account message counter. Replaying too soon just extends the
+      // penalty, so back off in seconds, not milliseconds.
+      if ((e && e.code === 'rate_limit_frequent') || /too frequent/i.test(msg)) {
+        if (rateLimited + 1 < RATE_ATTEMPTS) {
+          rateLimited++;
+          const wait = 3000 * rateLimited + Math.floor(Math.random() * 1500);
+          console.error(`[api] message counter hit; waiting ${wait}ms, retry ${rateLimited + 1}/${RATE_ATTEMPTS}`);
           await sleep(wait);
           continue;
         }
