@@ -44,7 +44,7 @@ services:
         value: ds_state.json
       # --- autonomous re-login: refresh a dead token from stored credentials ---
       - key: DSAUTH_AUTO
-        value: "1"
+        value: "0"                # never touch the account's password login
       # Optional: a hand-picked residential proxy overrides the pool.
       # Leave blank to let the pool choose.
       - key: DS_PROXY

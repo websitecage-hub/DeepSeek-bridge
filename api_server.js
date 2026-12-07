@@ -60,6 +60,12 @@ const DS_CHALLENGE_COOLDOWN_MS = Number(process.env.DS_CHALLENGE_COOLDOWN_MS || 
 // without a fresh login. Re-probing it every 15 minutes only taxes one caller,
 // so park the lane for much longer and let the fallback serve.
 const DS_INVALID_COOLDOWN_MS = Number(process.env.DS_INVALID_COOLDOWN_MS || 6 * 60 * 60 * 1000);
+// Password login is OFF by default. LOGIN_ALLOWED gates every login path (the
+// admin endpoint included); DSAUTH_AUTO additionally allows automatic re-login
+// after a 40003. Both are opt-in because each attempt pings the account
+// owner's phone with a sign-in notification.
+const LOGIN_ALLOWED = process.env.LOGIN_ALLOWED === '1';
+const AUTO_LOGIN = LOGIN_ALLOWED && process.env.DSAUTH_AUTO === '1';
 let DS_GATE_UNTIL = 0;
 let DS_FAILS = 0;
 const dsGated = () => Date.now() < DS_GATE_UNTIL;
@@ -111,7 +117,9 @@ async function reloginLane(acct) {
     try {
       const auth = new DeepSeekAuth({
         base: DS_BASE, sidecar: SIDECAR, upstream: upstreamFor(acct),
-        deviceId: acct.deviceId, timezoneOffset: acct.timezoneOffset, cookies: acct.cookies,
+        deviceId: acct.deviceId,
+        shumeiId: acct.shumeiId || process.env.DEEPSEEK_SHUMEI_ID || '',
+        timezoneOffset: acct.timezoneOffset, cookies: acct.cookies,
         locale: acct.locale || DS_LOCALE,
       });
       const r = await auth.loginAndDecide({
@@ -154,7 +162,9 @@ async function keepaliveLanes() {
       try {
         const auth = new DeepSeekAuth({
           base: DS_BASE, sidecar: SIDECAR, upstream: upstreamFor(acct),
-          deviceId: acct.deviceId, timezoneOffset: acct.timezoneOffset,
+          deviceId: acct.deviceId,
+          shumeiId: acct.shumeiId || process.env.DEEPSEEK_SHUMEI_ID || '',
+          timezoneOffset: acct.timezoneOffset,
           cookies: acct.cookies, locale: acct.locale || DS_LOCALE,
         });
         const r = await auth.refresh({ token: acct.token, hif: hifFor(acct).headers() });
@@ -163,11 +173,14 @@ async function keepaliveLanes() {
           registry.updateLane(acct.id, { token: r.token });
           console.log('[auth] token refreshed');
         } else if (r.code === 40003 || r.code === 40002) {
-          console.error('[auth] token rejected on keepalive; re-login');
-          const back = await reloginLane(acct).catch(() => null);
-          if (!(back && back.token)) {
-            DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
-            console.error('[auth] no replacement token; parking the DeepSeek lane');
+          DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+          markTokenDead(acct);
+          if (AUTO_LOGIN && acct.credentials) {
+            console.error('[auth] token rejected on keepalive; re-login');
+            const back = await reloginLane(acct).catch(() => null);
+            if (!(back && back.token)) console.error('[auth] no replacement token; lane parked');
+          } else {
+            console.error('[auth] token rejected on keepalive; auto-login disabled, lane parked');
           }
         } else {
           console.log(`[auth] keepalive ok (code=${r.code == null ? '?' : r.code})`);
@@ -213,6 +226,7 @@ function accountFromEnv() {
     id: process.env.DEEPSEEK_ACCOUNT || 'default',
     token,
     deviceId: process.env.DEEPSEEK_DEVICE_ID || '',
+    shumeiId: process.env.DEEPSEEK_SHUMEI_ID || '',
     timezoneOffset: Number(process.env.DEEPSEEK_TZ_OFFSET || 19800),
     locale: DS_LOCALE,
     // WAF/CF clearance travels with the identity: aws-waf-token, ds_session_id,
@@ -251,6 +265,12 @@ async function pickAccount() {
  * Cached for 60s so a health poller cannot hammer DeepSeek.
  */
 let TOKEN_CHECK = { at: 0, id: null, data: null };
+/** Record a revoked token on the lane so /healthz and /admin/lanes agree. */
+function markTokenDead(acct) {
+  if (!acct) return;
+  const err = Object.assign(new Error('INVALID_TOKEN 40003'), { name: 'TokenInvalid', code: '40003' });
+  try { registry.reportFailure(acct, err); } catch { /* registry not ready */ }
+}
 async function tokenStatus(acct) {
   if (!acct) return null;
   if (TOKEN_CHECK.id === acct.id && Date.now() - TOKEN_CHECK.at < 60_000) return TOKEN_CHECK.data;
@@ -364,7 +384,7 @@ async function withRetry(acct, fn) {
       // burn healthy proxies, so either re-login (when credentials are stored)
       // or surface it immediately.
       if ((e && e.name === 'TokenInvalid') || /40003|INVALID_TOKEN|signed out/i.test(msg)) {
-        if (process.env.DSAUTH_AUTO === '1' && acct && acct.credentials) {
+        if (AUTO_LOGIN && acct && acct.credentials) {
           const r = await reloginLane(acct);
           if (r && r.token) return await fn();
         }
@@ -398,7 +418,7 @@ async function withRetry(acct, fn) {
         console.error(`[api] DeepSeek is captcha-gating this account; fallback only for ${Math.round(DS_CHALLENGE_COOLDOWN_MS / 60000)}m`);
       }
       // A dead token can be refreshed from stored credentials without a human.
-      if (process.env.DSAUTH_AUTO === '1' && acct && acct.credentials) {
+      if (AUTO_LOGIN && acct && acct.credentials) {
         const c = registry.classify(e);
         if (c.kind === 'dead') {
           const r = await reloginLane(acct);
@@ -493,6 +513,11 @@ function noLane(res, anthropic = false) {
       code = 'token_revoked';
     }
   } catch { /* registry not ready */ }
+  if (TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
+      && (TOKEN_CHECK.data.code === 40003 || TOKEN_CHECK.data.code === 40002)) {
+    hint = 'the DeepSeek token is revoked/expired — set a fresh DEEPSEEK_TOKEN (localStorage "userToken") and redeploy';
+    code = 'token_revoked';
+  }
   const message = `no DeepSeek lane available (${hint})`;
   if (anthropic) return sendJson(res, 503, { type: 'error', error: { type: 'api_error', message, code } });
   return sendJson(res, 503, { error: { message, type: code } });
@@ -665,6 +690,7 @@ async function handleChat(req, res) {
   if (TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
       && (TOKEN_CHECK.data.code === 40003 || TOKEN_CHECK.data.code === 40002)) {
     DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+    markTokenDead(acct);
     return noLane(res);
   }
 
@@ -739,6 +765,7 @@ async function handleMessages(req, res) {
   if (TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
       && (TOKEN_CHECK.data.code === 40003 || TOKEN_CHECK.data.code === 40002)) {
     DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+    markTokenDead(acct);
     return noLane(res, true);
   }
 
@@ -988,6 +1015,9 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 200, { ok: r.status < 400, code: r.code, hif: Object.keys(snap.values), fresh: snap.fresh });
         }
         if (action === 'login' && req.method === 'POST') {
+          if (!LOGIN_ALLOWED) {
+            return sendJson(res, 403, { error: { message: 'password login is disabled (set LOGIN_ALLOWED=1 to enable); install a token instead', code: 'login_disabled' } });
+          }
           const body = await readBody(req);
           const lane = registry.getLane(id);
           if (!lane) return sendJson(res, 404, { error: { message: 'lane not found' } });
@@ -998,7 +1028,9 @@ const server = http.createServer(async (req, res) => {
           if (!creds.email || !creds.password) return sendJson(res, 400, { error: { message: 'email + password required' } });
           const auth = new DeepSeekAuth({
             base: DS_BASE, sidecar: SIDECAR, upstream: upstreamFor(lane),
-            deviceId: lane.deviceId, timezoneOffset: lane.timezoneOffset, cookies: lane.cookies,
+            deviceId: lane.deviceId,
+            shumeiId: lane.shumeiId || process.env.DEEPSEEK_SHUMEI_ID || '',
+            timezoneOffset: lane.timezoneOffset, cookies: lane.cookies,
             locale: lane.locale || DS_LOCALE,
           });
           const r = await auth.loginAndDecide({ ...creds, deviceId: lane.deviceId, hif: hifFor(lane).headers() });
