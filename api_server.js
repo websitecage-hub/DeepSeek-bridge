@@ -41,6 +41,12 @@ const SIDECAR = process.env.SIDECAR
   ? parseEndpoint(process.env.SIDECAR)
   : { host: '127.0.0.1', port: 8787, profile: process.env.SIDECAR_PROFILE || 'chrome_android' };
 const API_KEY = process.env.API_KEY || '';
+// Admin control rides a SEPARATE secret. The public chat surface is meant to be
+// keyless, but that also left /admin/* keyless: with no API_KEY set, authed()
+// returned true for everything, so any stranger could list lanes, install one,
+// or drive the login route. ADMIN_KEY locks the control plane without putting a
+// key in front of the public endpoint.
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
 // Pool-driven egress: each account gets a sticky residential proxy whose country
 // matches the account (default India, matching the captured device's +5:30).
 const PROXY_COUNTRY = process.env.DS_PROXY_COUNTRY === 'any' ? null : (process.env.DS_PROXY_COUNTRY || 'in');
@@ -59,8 +65,10 @@ const DS_TOTAL_BUDGET_MS = Number(process.env.DS_TOTAL_BUDGET_MS || 40000);
 const DS_CHALLENGE_COOLDOWN_MS = Number(process.env.DS_CHALLENGE_COOLDOWN_MS || 600000);
 // A revoked token (40003) fails identically on every exit and cannot be fixed
 // without a fresh login. Re-probing it every 15 minutes only taxes one caller,
-// so park the lane for much longer and let the fallback serve.
-const DS_INVALID_COOLDOWN_MS = Number(process.env.DS_INVALID_COOLDOWN_MS || 6 * 60 * 60 * 1000);
+// so park the lane for a while and let the fallback serve. The park is keyed to
+// the token that caused it (see dsGatedFor), so installing a new token lifts it
+// at once instead of leaving the bridge answering "revoked" for hours.
+const DS_INVALID_COOLDOWN_MS = Number(process.env.DS_INVALID_COOLDOWN_MS || 30 * 60 * 1000);
 // Password login is OFF by default. LOGIN_ALLOWED gates every login path (the
 // admin endpoint included); DSAUTH_AUTO additionally allows automatic re-login
 // after a 40003. Both are opt-in because each attempt pings the account
@@ -69,8 +77,38 @@ const LOGIN_ALLOWED = process.env.LOGIN_ALLOWED === '1';
 const AUTO_LOGIN = LOGIN_ALLOWED && process.env.DSAUTH_AUTO === '1';
 let DS_GATE_UNTIL = 0;
 let DS_FAILS = 0;
+let DS_GATE_TOKEN = null;   // the token whose death produced the current park
 const dsGated = () => Date.now() < DS_GATE_UNTIL;
 const DS_FAIL_THRESHOLD = Number(process.env.DS_FAIL_THRESHOLD || 3);
+
+function clearDsGate(why) {
+  if (!DS_GATE_UNTIL && !DS_FAILS && !DS_GATE_TOKEN) return;
+  DS_GATE_UNTIL = 0; DS_FAILS = 0; DS_GATE_TOKEN = null;
+  console.log('[gate] cleared' + (why ? ' (' + why + ')' : ''));
+}
+
+/** Park the whole lane for a revoked token, remembering which token it was. */
+function noteInvalidToken(acct) {
+  DS_GATE_TOKEN = (acct && acct.token) || null;
+  DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+}
+
+/**
+ * The park is a verdict about one token, not about the deployment. The moment a
+ * different token is installed -- a redeploy with a new DEEPSEEK_TOKEN, or
+ * POST /admin/token -- the verdict is stale and must not keep answering
+ * "revoked" for the rest of the cooldown.
+ */
+function dsGatedFor(acct) {
+  if (!dsGated()) return false;
+  const tok = acct && acct.token;
+  if (tok && DS_GATE_TOKEN && tok !== DS_GATE_TOKEN) {
+    clearDsGate('token replaced');
+    return false;
+  }
+  return true;
+}
+
 /** Consecutive lane failures park DeepSeek so requests are not taxed by it. */
 function noteDsFailure() {
   DS_FAILS++;
@@ -79,6 +117,7 @@ function noteDsFailure() {
 function noteDsSuccess() {
   DS_FAILS = 0;
   DS_GATE_UNTIL = 0;
+  DS_GATE_TOKEN = null;
 }
 
 /** Race a promise against a deadline; the loser keeps running but is ignored. */
@@ -168,23 +207,42 @@ async function keepaliveLanes() {
           timezoneOffset: acct.timezoneOffset,
           cookies: acct.cookies, locale: acct.locale || DS_LOCALE,
         });
-        const r = await auth.refresh({ token: acct.token, hif: hifFor(acct).headers() });
-        if (r.token) {
-          acct.token = r.token;
-          registry.updateLane(acct.id, { token: r.token });
-          console.log('[auth] token refreshed');
+        // A keepalive has to be a *read*. Measured behaviour of the endpoint
+        // this used to call: POST /users/refresh_token answers HTTP 200
+        // {code:0} with an EMPTY body even for a token DeepSeek has already
+        // revoked. So "keepalive ok (code=0)" was proof of nothing -- it
+        // reported a dead lane as healthy right up until a visitor hit it.
+        // GET /users/current is the only call that actually says 40003.
+        const r = await auth.current({ token: acct.token, hif: hifFor(acct).headers() });
+        if (r.code === 0) {
+          console.log('[auth] keepalive ok (token verified alive)');
         } else if (r.code === 40003 || r.code === 40002) {
-          DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+          noteInvalidToken(acct);
           markTokenDead(acct);
+          console.error(`[auth] token rejected on keepalive (code ${r.code}: ${r.msg || 'no message'}); lane parked`);
           if (AUTO_LOGIN && acct.credentials) {
-            console.error('[auth] token rejected on keepalive; re-login');
             const back = await reloginLane(acct).catch(() => null);
-            if (!(back && back.token)) console.error('[auth] no replacement token; lane parked');
-          } else {
-            console.error('[auth] token rejected on keepalive; auto-login disabled, lane parked');
+            if (back && back.token) clearDsGate('re-login');
+            else console.error('[auth] no replacement token; lane parked');
           }
         } else {
-          console.log(`[auth] keepalive ok (code=${r.code == null ? '?' : r.code})`);
+          console.error(`[auth] keepalive inconclusive: status=${r.status} code=${r.code == null ? '?' : r.code} ${String(r.msg || '').slice(0, 120)}`);
+        }
+        // Rotation is opt-in and never implicit: a blind rotate on a live token
+        // is how the bridge throws away the only credential it has.
+        if (process.env.TOKEN_ROTATE === '1') {
+          try {
+            const rot = await auth.refresh({ token: acct.token, hif: hifFor(acct).headers() });
+            if (rot.token && rot.token !== acct.token) {
+              acct.token = rot.token;
+              registry.updateLane(acct.id, { token: rot.token });
+              console.log('[auth] token rotated and persisted');
+            } else {
+              console.log(`[auth] rotate returned no new token (code=${rot.code == null ? '?' : rot.code}); keeping current`);
+            }
+          } catch (e) {
+            console.error('[auth] rotate failed:', String((e && e.message) || e).slice(0, 120));
+          }
         }
       } catch (e) {
         console.error('[auth] keepalive error:', String((e && e.message) || e).slice(0, 120));
@@ -314,10 +372,16 @@ async function tokenStatus(acct) {
   let data;
   const probe = async (client) => {
     const r = await client.whoami();
-    const code = r.json && r.json.code;
-    return code === 0
+    const j = (r && r.json) || {};
+    // DeepSeek reports an auth failure as a top-level `code` (40003) but wraps
+    // most other outcomes in data.biz_code. Reading only the top level made a
+    // biz_code:40003 body look like a success.
+    const biz = j.data ? (j.data.biz_code != null ? j.data.biz_code : j.data.bizCode) : null;
+    const code = Number(biz != null ? biz : j.code);
+    const okCode = (Number.isFinite(code) ? code : 0) === 0;
+    return okCode && r.status < 400
       ? { valid: true, code: 0 }
-      : { valid: false, code: code != null ? code : null, msg: (r.json && r.json.msg) || String(r.text || '').slice(0, 80) };
+      : { valid: false, code: Number.isFinite(code) ? code : null, msg: String(j.msg || (j.data && j.data.biz_msg) || r.text || '').slice(0, 80) };
   };
   const work = (async () => {
     try {
@@ -641,6 +705,13 @@ function authed(req) {
   return h === `Bearer ${API_KEY}` || h === API_KEY;
 }
 
+/** Control-plane auth. Falls back to the old behaviour only if unset. */
+function adminAuthed(req) {
+  if (!ADMIN_KEY) return true;
+  const h = req.headers['authorization'] || req.headers['x-admin-key'] || '';
+  return h === `Bearer ${ADMIN_KEY}` || h === ADMIN_KEY;
+}
+
 // ---------------------------------------------------------------------------
 // OpenAI chat
 // ---------------------------------------------------------------------------
@@ -791,11 +862,11 @@ async function handleChat(req, res) {
   const acct = await pickAccount();
   if (!acct) return noLane(res);
 
-  if (dsGated()) return noLane(res);
+  if (dsGatedFor(acct)) return noLane(res);
   // A revoked token is already known: do not pay for the retry dance again.
   if (TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
       && (TOKEN_CHECK.data.code === 40003 || TOKEN_CHECK.data.code === 40002)) {
-    DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+    noteInvalidToken(acct);
     markTokenDead(acct);
     return noLane(res);
   }
@@ -852,8 +923,8 @@ async function handleChat(req, res) {
     if ((e && e.name === 'TokenInvalid') || /40003|INVALID_TOKEN|signed out/i.test(String((e && e.message) || e))) {
       // Nobody can hand back a working token from here, so stop paying for the
       // probe: the fallback answers until an operator supplies new credentials.
-      DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
-      console.error('[api] DeepSeek token is revoked; fallback only for ' + Math.round(DS_INVALID_COOLDOWN_MS / 3600000) + 'h');
+      noteInvalidToken(acct);
+      console.error('[api] DeepSeek token is revoked; parked for ' + Math.round(DS_INVALID_COOLDOWN_MS / 60000) + 'm or until the token changes');
     }
     if (!res.headersSent) {
       const { status, body } = upstreamError(e);
@@ -870,10 +941,10 @@ async function handleMessages(req, res) {
   const body = await readBody(req);
   const acct = await pickAccount();
   if (!acct) return noLane(res, true);
-  if (dsGated()) return noLane(res, true);
+  if (dsGatedFor(acct)) return noLane(res, true);
   if (TOKEN_CHECK.data && TOKEN_CHECK.data.valid === false
       && (TOKEN_CHECK.data.code === 40003 || TOKEN_CHECK.data.code === 40002)) {
-    DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+    noteInvalidToken(acct);
     markTokenDead(acct);
     return noLane(res, true);
   }
@@ -988,6 +1059,7 @@ const server = http.createServer(async (req, res) => {
         lanes,
         farm: farm.status(),
         ds_gate: { gated: dsGated(), fails: DS_FAILS, until: DS_GATE_UNTIL ? new Date(DS_GATE_UNTIL).toISOString() : null },
+        admin_locked: !!ADMIN_KEY,
         fallback: { enabled: false },
         proxy_country: PROXY_COUNTRY,
         egress: route ? `${route.host}:${route.port}` : 'direct',
@@ -1076,9 +1148,48 @@ const server = http.createServer(async (req, res) => {
     if (path === '/v1/chat/completions' && req.method === 'POST') return handleChat(req, res);
     if (path === '/v1/messages' && req.method === 'POST') return handleMessages(req, res);
 
+    // ---- admin: token install / gate control ------------------------------
+    if (path === '/admin/token' && req.method === 'POST') {
+      if (!adminAuthed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
+      await ensureRegistry();
+      const body = await readBody(req);
+      const token = String((body && body.token) || '').trim();
+      if (!token) return sendJson(res, 400, { error: { message: 'token required' } });
+      const id = (body.id && String(body.id)) || 'default';
+      let lane = registry.getLane(id);
+      const patch = { token };
+      if (body.deviceId) patch.deviceId = String(body.deviceId);
+      if (body.shumeiId) patch.shumeiId = String(body.shumeiId);
+      if (body.cookies) patch.cookies = body.cookies;
+      try {
+        if (!lane) registry.addLane({ id, ...patch });
+        else registry.updateLane(id, patch);
+      } catch (e) { return sendJson(res, 400, { error: { message: e.message } }); }
+      // The park was a verdict about the OLD token. Drop it, drop the cached
+      // probe, unmute, and verify the new token right now so the caller learns
+      // immediately whether it is any good.
+      TOKEN_CHECK = { at: 0, id: null, data: null };
+      clearDsGate('token installed');
+      registry.unmute(id);
+      lane = registry.getLane(id);
+      const st = await tokenStatus(lane);
+      if (st && st.valid === true) registry.reportSuccess(lane);
+      else if (st && st.valid === false && (st.code === 40003 || st.code === 40002)) { noteInvalidToken(lane); markTokenDead(lane); }
+      return sendJson(res, st && st.valid === true ? 200 : 502, {
+        ok: !!(st && st.valid === true), token: st,
+        lane: registry.listLanes().find((l) => l.id === id),
+      });
+    }
+    if (path === '/admin/gate' && req.method === 'POST') {
+      if (!adminAuthed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
+      clearDsGate('manual');
+      TOKEN_CHECK = { at: 0, id: null, data: null };
+      return sendJson(res, 200, { ok: true, gated: dsGated() });
+    }
+
     // ---- admin: multi-lane control (bearer-protected) ---------------------
     if (path === '/admin/lanes' || path.startsWith('/admin/lanes/') || path === '/admin/direct') {
-      if (!authed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
+      if (!adminAuthed(req)) return sendJson(res, 401, { error: { message: 'unauthorized' } });
       await ensureRegistry();
       if (path === '/admin/lanes' && req.method === 'GET') {
         return sendJson(res, 200, { lanes: registry.listLanes(), status: registry.status() });
@@ -1194,7 +1305,7 @@ async function probeLaneAtBoot(round = 0) {
     const st = await tokenStatus(acct);
     if (st && st.valid === true) { console.log('[auth] lane token is alive'); return; }
     if (st && st.valid === false && (st.code === 40003 || st.code === 40002)) {
-      DS_GATE_UNTIL = Date.now() + DS_INVALID_COOLDOWN_MS;
+      noteInvalidToken(acct);
       console.error('[auth] stored token is revoked (code ' + st.code + '); DeepSeek parked, fallback serving');
       return;
     }
@@ -1207,6 +1318,8 @@ async function probeLaneAtBoot(round = 0) {
 
 server.listen(PORT, () => {
   console.log(`api_server listening on :${PORT}`);
+  if (!ADMIN_KEY) console.warn('[warn] ADMIN_KEY is not set: /admin/* is open to anyone. Set ADMIN_KEY, then use POST /admin/token to install a DeepSeek token without a redeploy.');
+  if (!API_KEY) console.log('[info] API_KEY is not set: the public /v1/* surface is keyless (by design).');
   farm.start();
   // Probe the lane as soon as the sidecar and farm are up: if the stored token
   // is dead, park it now rather than making the first visitor wait for a
