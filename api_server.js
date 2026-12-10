@@ -414,12 +414,35 @@ async function tokenStatus(acct) {
 }
 
 /**
- * Resolve the egress for an account: an explicit DS_PROXY wins; otherwise a
- * sticky, country-matched residential proxy from the pool, cached for a while.
- * Returns null (direct from Render) only if no clean proxy is available.
+ * Resolve the egress for an account.
+ *
+ * DEFAULT IS `direct`, and that is a measured decision, not a shortcut.
+ *
+ * We ran the two targets against four egresses, four rounds each, every gate
+ * every round (re_lab/harness/egress/egress-probe.js --repeat):
+ *
+ *   direct (datacenter)       API lanes open 100%, answered 100%, p50 135 ms
+ *   Orange Cameroon (res.)                     83%            85%     2101 ms
+ *   PT iForte                                  75%            65%     7744 ms
+ *   China Telecom Global                       25%            95%     1543 ms
+ *
+ * `direct` was the only egress that answered EVERY gate in EVERY round. The
+ * free residential exits drop 15-35% of requests and are ~16x slower, and the
+ * survivors sit in the wrong country for an India-localised account - which
+ * manufactures exactly the login-IP/use-IP contradiction the stealth layer
+ * exists to avoid.
+ *
+ * The transport reason it works: both targets confine their bot-management
+ * challenge (Cloudflare on chatgpt.com, AWS WAF on chat.deepseek.com) to
+ * DOCUMENT navigation. Every JSON API lane we actually use stays open from a
+ * datacenter IP. We never load a document.
+ *
+ * A proxy is therefore opt-in: set DS_EGRESS=proxy (or DS_PROXY) and it is
+ * used, because a caller who configures one has a reason we cannot see.
+ * An explicit DS_PROXY always wins.
  */
 function upstreamFor(acct) {
-  const mode = process.env.DS_EGRESS || 'hybrid';        // hybrid | direct | proxy
+  const mode = process.env.DS_EGRESS || 'direct';        // direct | hybrid | proxy
   if (process.env.DS_NO_PROXY === '1' || mode === 'direct') return null;
   if (acct.proxyOverride) return acct.proxyOverride;      // explicit DS_PROXY wins
   const now = Date.now();
@@ -435,13 +458,13 @@ function upstreamFor(acct) {
   }
   let upstream = null;
   try {
-    // The farm already excludes datacenter exits and proxies that DeepSeek
-    // refused. No verified residential exit -> null, and the caller uses the
-    // fallback provider instead of leaking the Render IP.
+    // The farm rejects datacenter exits and exits the targets refused. No
+    // verified residential exit -> null, and the caller goes direct. It does
+    // NOT fall back to another provider: there is no other provider.
     const key = acct.id + (attempt ? '#' + attempt : '');
     const p = farm.pick(key);
     if (p) upstream = { host: p.host, port: p.port, exitIp: p.exitIp, isp: p.isp, countryCode: p.countryCode, proxy: p.proxy };
-  } catch { /* farm unavailable -> fallback */ }
+  } catch { /* farm unavailable -> direct */ }
   ROUTES.set(acct.id, { upstream, ts: now, attempt });
   return upstream;
 }
@@ -466,8 +489,8 @@ function clientFor(acct) {
   const directAllowed = process.env.ALLOW_DIRECT === '1'
     || process.env.DS_NO_PROXY === '1'
     || process.env.PROXY_FARM === '0'
-    || (process.env.DS_EGRESS || 'hybrid') === 'hybrid'
-    || process.env.DS_EGRESS === 'direct';
+    || (process.env.DS_EGRESS || 'direct') === 'direct'    // the default: direct is the lane
+    || (process.env.DS_EGRESS || 'direct') === 'hybrid';
   if (!upstream && !directAllowed) {
     throw Object.assign(new Error('no verified residential proxy available'), { code: 'no_proxy', status: 503 });
   }
@@ -705,9 +728,23 @@ function authed(req) {
   return h === `Bearer ${API_KEY}` || h === API_KEY;
 }
 
-/** Control-plane auth. Falls back to the old behaviour only if unset. */
+/**
+ * Control-plane auth. FAILS CLOSED.
+ *
+ * This used to `return true` when ADMIN_KEY was unset, on the reasoning that a
+ * local run should not need a key. That is the wrong default for a service that
+ * deploys to a public URL: it means the box is live for however long it takes
+ * someone to notice ADMIN_KEY was never set, and /admin/token installs an
+ * account token, /admin/lanes reveals the lane inventory, and the login route
+ * is reachable. An unauthenticated control plane is a far worse failure than a
+ * local run that needs one extra env var — and the test suite already asserted
+ * the 401 this now actually returns.
+ *
+ * If you need a keyless control plane for a local run, set ADMIN_KEY to
+ * anything you like and send it; that is one line, and it is deliberate.
+ */
 function adminAuthed(req) {
-  if (!ADMIN_KEY) return true;
+  if (!ADMIN_KEY) return false;
   const h = req.headers['authorization'] || req.headers['x-admin-key'] || '';
   return h === `Bearer ${ADMIN_KEY}` || h === ADMIN_KEY;
 }
@@ -1059,7 +1096,8 @@ const server = http.createServer(async (req, res) => {
         lanes,
         farm: farm.status(),
         ds_gate: { gated: dsGated(), fails: DS_FAILS, until: DS_GATE_UNTIL ? new Date(DS_GATE_UNTIL).toISOString() : null },
-        admin_locked: !!ADMIN_KEY,
+        admin_locked: true,        // the control plane always requires a key
+        admin_enabled: !!ADMIN_KEY, // ...and is unreachable until one is configured
         fallback: { enabled: false },
         proxy_country: PROXY_COUNTRY,
         egress: route ? `${route.host}:${route.port}` : 'direct',
@@ -1318,7 +1356,7 @@ async function probeLaneAtBoot(round = 0) {
 
 server.listen(PORT, () => {
   console.log(`api_server listening on :${PORT}`);
-  if (!ADMIN_KEY) console.warn('[warn] ADMIN_KEY is not set: /admin/* is open to anyone. Set ADMIN_KEY, then use POST /admin/token to install a DeepSeek token without a redeploy.');
+  if (!ADMIN_KEY) console.warn('[warn] ADMIN_KEY is not set: the /admin/* control plane is DISABLED (fail closed). Set ADMIN_KEY to enable it, then use POST /admin/token to install a DeepSeek token without a redeploy.');
   if (!API_KEY) console.log('[info] API_KEY is not set: the public /v1/* surface is keyless (by design).');
   farm.start();
   // Probe the lane as soon as the sidecar and farm are up: if the stored token

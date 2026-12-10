@@ -52,14 +52,37 @@ Works in Chrome/Safari/whatever; no install.
 - Optional but great: a HAR for full request shapes.
 
 ### Full HAR (optional, "capture everything")
-DevTools → Network → reproduce login + one chat → menu → **Export HAR** → upload:
+DevTools → Network → reproduce login + one chat → menu → **Export HAR**.
+
+Keep it local. Do **not** upload a HAR to a public paste/upload host: a HAR
+contains your **password** and a **live token**, and uploading it hands both to
+a third party (and to anyone who guesses the link). Earlier revisions of this
+guide suggested exactly that — it was wrong.
+
+Instead, sanitise it and hand it over locally:
+
+```bash
+node tools/sanitise-har.js deepseek.har          # -> deepseek.sanitised.har
 ```
-curl -F "file=@deepseek.har" https://x0.at
-```
-paste the returned link. ⚠️ A HAR contains your **password** and **live token**. Before
-uploading to a public host, delete the `password` field (and ideally the token), and
-change your DeepSeek password afterward. Or skip the HAR — paths A/B already give me
-what I need.
+
+The tool redacts header values (`Cookie`, `Authorization`, `x-hif-*`, ...) and
+secrets embedded in request/response bodies (`password`, `userToken`,
+`hcaptcha_token`, ...). It then **verifies by value** that nothing it redacted
+survives anywhere in the output and refuses to write the file if anything does.
+
+This matters more than it looks: the obvious "just delete the `password` field"
+scrub does not work on a HAR. Header credentials live under a sibling `value`
+field (`{name:"Cookie", value:"..."}`) and bodies are opaque strings, so a
+key-based scrub misses both. An earlier draft of this guide recommended exactly
+that and leaked the password, the session cookie and an `x-hif-leim` token. The
+tool exists because the naive version was tested and failed.
+
+Then move `deepseek.sanitised.har` into the repo/workspace by whatever private
+channel you already use. If you would rather not share a HAR at all, skip it —
+paths A/B above already carry everything the implementation needs.
+
+If you ever *did* upload a HAR anywhere, rotate the DeepSeek password and
+invalidate the session immediately.
 
 ---
 

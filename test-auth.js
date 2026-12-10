@@ -92,6 +92,10 @@ process.on('exit', cleanup);
     DS_NO_PROXY: '1',
     SIDECAR: `127.0.0.1:${SIDECAR_PORT}`,
     API_KEY,
+    // The control plane fails closed, so a test that drives /admin/* must hold a
+    // key. Same value as API_KEY keeps every existing Bearer call valid while
+    // letting the "admin requires bearer" assertion actually mean something.
+    ADMIN_KEY: API_KEY,
     PROXY_AUTOREFRESH: '0',
     PACER_MIN_GAP_MS: '0',
     PACER_JITTER_MS: '0',
