@@ -1,21 +1,22 @@
 #!/usr/bin/env node
 /**
- * mockopenai.js — a fake chatgpt.com for offline testing.
+ * mockopenai.js — a fake chatgpt.com for offline testing of the whole chain.
  *
- * Emulates the parts that actually matter to a relay, including the ones that
- * are easy to get wrong:
+ * Emulates the parts a relay actually touches, including the ones that are easy
+ * to get wrong:
  *
- *   GET  /api/auth/session                       cookie -> accessToken
- *                                                ROTATES the session cookie
- *                                                answers 200 {} / {error:...}
- *                                                rather than 401 when dead
- *   POST /backend-api/sentinel/chat-requirements issues a real PoW challenge
- *   POST /backend-api/f/conversation             VERIFIES the PoW independently
- *                                                and streams SSE
+ *   GET  /api/auth/session                      cookie -> accessToken, and
+ *                                               ROTATES the session cookie
+ *   POST /backend-api/f/conversation/prepare    -> conduit_token
+ *   POST /backend-api/sentinel/chat-requirements<- {p};  returns a REAL
+ *                                               Turnstile blob locked with that
+ *                                               same p, plus a PoW challenge
+ *   POST /backend-api/f/conversation            verifies all three sentinel
+ *                                               headers INDEPENDENTLY, streams SSE
  *
- * The PoW check is a genuine recomputation of SHA3-512(seed + body), so a
- * passing test means the client's proof is actually correct -- not merely that
- * it ran.
+ * The turnstile blob is a genuine opcode program: we encrypt it with the client's
+ * own `p`, and we know what it resolves to. So "accepted" means the client's VM
+ * actually executed our program, not that it returned a shape we liked.
  *
  *   node mockopenai.js [port]
  */
@@ -24,18 +25,26 @@
 const http = require('http');
 const crypto = require('crypto');
 const { verifyToken } = require('./lib/sentinel');
+const { xorCipher } = require('./lib/turnstile_vm');
 
 const PORT = Number(process.argv[2] || 9501);
 const REQUIRE_DIFF = '0fffff';   // ~1/16, same shape as production
-const PROOF_DIFF = '0fff';       // kept cheap so the suite stays fast
+const PROOF_DIFF = '0fff';       // cheap so the suite stays fast
 
 const SESSION_COOKIE = '__Secure-next-auth.session-token';
+const TS_ANSWER = 'TS-PASS';
+const TS_TOKEN = Buffer.from(TS_ANSWER, 'utf8').toString('base64');
+
+// A program that resolves to TS_ANSWER: plant it in reg 40, then dereference
+// through op 7 (calling register 3, which IS the resolve handler).
+const TS_PROGRAM = [[2, 40, TS_ANSWER], [7, 3, 40]];
 
 const state = {
-  sessions: new Set(['sess-live-1']),   // valid session cookies
+  sessions: new Set(['sess-live-1']),
   rotated: 0,
   mints: 0,
-  issued: new Map(),                    // seed -> {difficulty, kind}
+  reqTokens: new Map(),          // chat-requirements token -> {p, proofSeed, proofDiff}
+  turnstileExpected: new Map(),  // p -> expected token
   accessTokens: new Set(),
   chatRequests: [],
 };
@@ -52,18 +61,16 @@ function send(res, code, obj, extraHeaders = {}) {
 
 function fakeAccessToken() {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const header = b64({ alg: 'RS256', kid: 'mock' });
   const payload = b64({
     sub: 'user-mock', exp: Math.floor(Date.now() / 1000) + 3600,
     'https://api.openai.com/auth': { user_id: 'user-mock', chatgpt_plan_type: 'plus' },
   });
-  return `${header}.${payload}.${crypto.randomBytes(32).toString('base64url')}`;
+  return `${b64({ alg: 'RS256', kid: 'mock' })}.${payload}.${crypto.randomBytes(16).toString('base64url')}`;
 }
 
 function cookiesOf(req) {
-  const h = req.headers.cookie || '';
   const out = {};
-  for (const part of h.split(';')) {
+  for (const part of (req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
     if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
   }
@@ -78,42 +85,70 @@ function readBody(req) {
   });
 }
 
+function sse(res, frames) {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache',
+    connection: 'close',
+  });
+  for (const f of frames) res.write('data: ' + JSON.stringify(f) + '\n\n');
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
 const server = http.createServer(async (req, res) => {
   const path = req.url.split('?')[0];
   const body = req.method === 'POST' ? await readBody(req) : {};
   const jar = cookiesOf(req);
-  process.stderr.write(`[mockopenai] ${req.method} ${path} session=${jar[SESSION_COOKIE] ? 'yes' : 'no'}\n`);
+  process.stderr.write(`[mock] ${req.method} ${path}\n`);
 
   // ---- session / remint ---------------------------------------------------
   if (path === '/api/auth/session') {
     const sess = jar[SESSION_COOKIE];
     if (!sess) return send(res, 200, {});
     if (!state.sessions.has(sess)) {
-      // The real behaviour: 200, no token, an error field. NOT a 401.
+      // The real behaviour: HTTP 200, no token, an error field. NOT a 401.
       return send(res, 200, { error: 'RefreshAccessTokenError' });
     }
     state.mints++;
     const tok = fakeAccessToken();
     state.accessTokens.add(tok);
-    // NextAuth rotates the cookie on every session read.
     state.rotated++;
     const next = `sess-live-${state.rotated + 1}`;
     state.sessions.add(next);
     return send(res, 200,
-      { user: { id: 'user-mock', email: 'mock@x' }, expires: new Date(Date.now() + 3600e3).toISOString(), accessToken: tok },
+      { user: { id: 'user-mock', email: 'mock@x' }, accessToken: tok },
       { 'set-cookie': `${SESSION_COOKIE}=${next}; Path=/; HttpOnly; Secure; SameSite=Lax` });
   }
 
-  // ---- sentinel -----------------------------------------------------------
+  // ---- prepare ------------------------------------------------------------
+  if (path === '/backend-api/f/conversation/prepare') {
+    const auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!state.accessTokens.has(auth)) return send(res, 401, { detail: 'Unauthorized' });
+    return send(res, 200, { conduit_token: 'conduit-' + crypto.randomBytes(6).toString('hex') });
+  }
+
+  // ---- chat requirements --------------------------------------------------
   if (path === '/backend-api/sentinel/chat-requirements') {
+    const auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!state.accessTokens.has(auth)) return send(res, 401, { detail: 'Unauthorized' });
+
+    const p = body.p;
+    if (!p) return send(res, 400, { detail: 'p is required' });
+    if (!/^gAAAAAC/.test(p)) return send(res, 400, { detail: 'bad requirements token prefix' });
+
+    // The blob is locked with the client's own p — exactly how the real one works.
+    const dx = Buffer.from(xorCipher(JSON.stringify(TS_PROGRAM), p), 'utf8').toString('base64');
+    state.turnstileExpected.set(p, TS_TOKEN);
+
+    const chatToken = 'reqtok-' + crypto.randomBytes(8).toString('hex');
     const seed = crypto.randomBytes(16).toString('hex');
-    state.issued.set(seed, { difficulty: PROOF_DIFF, kind: 'proof' });
-    const reqSeed = crypto.randomBytes(16).toString('hex');
-    state.issued.set(reqSeed, { difficulty: REQUIRE_DIFF, kind: 'req' });
+    state.reqTokens.set(chatToken, { p, seed, difficulty: PROOF_DIFF });
+
     return send(res, 200, {
-      token: `reqtok-${reqSeed}`,
+      token: chatToken,
       proofofwork: { required: true, seed, difficulty: PROOF_DIFF },
-      turnstile: { required: false },
+      turnstile: { required: true, dx },
       arkose: { required: false },
       expires_at: new Date(Date.now() + 300e3).toISOString(),
     });
@@ -121,48 +156,73 @@ const server = http.createServer(async (req, res) => {
 
   // ---- chat ---------------------------------------------------------------
   if (path === '/backend-api/f/conversation') {
-    state.chatRequests.push({ headers: { ...req.headers } });
     const auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    if (!auth || !state.accessTokens.has(auth)) {
-      return send(res, 401, { detail: 'Unauthorized' });
-    }
-    const proof = req.headers['openai-sentinel-proof-token'];
-    if (!proof) return send(res, 400, { detail: 'no proof token' });
+    const h = req.headers;
+    state.chatRequests.push({
+      hasAuth: !!auth, keys: Object.keys(h),
+      chatToken: h['openai-sentinel-chat-requirements-token'] || null,
+      proof: h['openai-sentinel-proof-token'] || null,
+      turnstile: h['openai-sentinel-turnstile-token'] || null,
+      body,
+    });
+    if (!state.accessTokens.has(auth)) return send(res, 401, { detail: 'Unauthorized' });
 
-    // Independent verification against every outstanding proof challenge.
-    let seed = null;
-    for (const [s, v] of state.issued) {
-      if (v.kind !== 'proof' || v.used) continue;
-      if (verifyToken(proof, s, v.difficulty)) { seed = s; v.used = true; break; }
-    }
-    if (!seed) return send(res, 400, { detail: 'invalid proof token' });
+    const chatToken = h['openai-sentinel-chat-requirements-token'];
+    const issued = state.reqTokens.get(chatToken);
+    if (!issued) return send(res, 400, { detail: 'unknown chat-requirements token' });
 
-    const last = (body.messages || []).slice(-1)[0];
-    const c = (last && last.content) || {};
-    const parts = Array.isArray(c.parts) ? c.parts : [];
-    const prompt = parts.length ? parts.join('') : 'hello';
-    const text = `echo: ${prompt}`;
-
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'close' });
-    res.write('event: delta\ndata: ' + JSON.stringify({ v: { message: { author: { role: 'assistant' }, content: { content_type: 'text', parts: [''] } } } }) + '\n\n');
-    for (const piece of [text.slice(0, 5), text.slice(5)]) {
-      res.write('data: ' + JSON.stringify({
-        v: { message: { author: { role: 'assistant' }, content: { content_type: 'text', parts: [piece] } } },
-      }) + '\n\n');
+    const proof = h['openai-sentinel-proof-token'];
+    if (!proof) return send(res, 400, { detail: 'missing proof token' });
+    if (!verifyToken(proof, issued.seed, issued.difficulty)) {
+      return send(res, 400, { detail: 'invalid proof token' });
     }
-    res.write('data: [DONE]\n\n');
-    return res.end();
+
+    const tsTok = h['openai-sentinel-turnstile-token'];
+    if (tsTok !== state.turnstileExpected.get(issued.p)) {
+      return send(res, 400, { detail: 'invalid turnstile token' });
+    }
+
+    // One-shot replay guard, like the real server.
+    state.reqTokens.delete(chatToken);
+
+    const last = (body.messages || []).slice(-1)[0] || {};
+    const partsArr = (last.content && last.content.parts) || [];
+    const prompt = partsArr.join('') || 'hello';
+    const answer = `echo: ${prompt}`;
+    const mid = 'msg-' + crypto.randomBytes(4).toString('hex');
+    const wrap = (text) => ({
+      v: {
+        message: {
+          id: mid, author: { role: 'assistant' },
+          content: { content_type: 'text', parts: [text] },
+        },
+        conversation_id: 'conv-1',
+      },
+    });
+    // Cumulative snapshots, which is what the real stream sends.
+    const frames = [wrap(''), wrap(answer.slice(0, 3)), wrap(answer.slice(0, 6)), wrap(answer)];
+    return sse(res, frames);
   }
 
-  // ---- test introspection -------------------------------------------------
-  if (path === '/__state') return send(res, 200, {
-    mints: state.mints, rotated: state.rotated,
-    sessions: [...state.sessions], issued: [...state.issued.entries()],
-  });
+  // ---- the patch-style stream, to exercise the other SSE shape ------------
+  if (path === '/backend-api/f/conversation/patch') {
+    return sse(res, [
+      { p: '/message/content/parts/0', o: 'append', v: 'patch-' },
+      { p: '/message/content/parts/0', o: 'append', v: 'style' },
+    ]);
+  }
+
+  if (path === '/__state') {
+    return send(res, 200, {
+      mints: state.mints, rotated: state.rotated,
+      chatRequests: state.chatRequests,
+      pendingRequirements: state.reqTokens.size,
+    });
+  }
 
   return send(res, 404, { detail: 'Not found' });
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  process.stderr.write(`[mockopenai] listening on http://127.0.0.1:${PORT}\n`);
+  process.stderr.write(`[mock] listening on http://127.0.0.1:${PORT}\n`);
 });
