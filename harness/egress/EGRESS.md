@@ -72,6 +72,44 @@ the uTLS sidecar, JA4 `t13d1517h2_…` matching Chrome).
 
 ---
 
+## 1b. The production transport against the real edges
+
+Section 1 used curl. The suites use the mocks. Neither proves the thing we deploy:
+the Go uTLS sidecar's Chrome ClientHello + HTTP/2, with the stealth header set,
+against the real Cloudflare and AWS WAF, from a datacenter IP. A stale uTLS
+profile is exactly what works against a mock forever and fails at first contact
+with a real edge.
+
+`bridge/tools/probe-transport.js` closes that. No credentials are needed: every
+endpoint below answers unauthenticated with a real application-level response,
+which is all we are asking — did the edge let us reach the application.
+
+```
+endpoint         expected          node-tls                  go-sidecar (chrome uTLS+h2)
+cgpt:session     200 json          APP-JSON 200  {}          APP-JSON 200  {}
+cgpt:models      401 json          APP-JSON 401  Unauthorized APP-JSON 200  {"title":"ChatGPT","models":[...]}
+cgpt:doc         document          HTML 200                  HTML 200
+ds:current       200 json 40002    APP-JSON 200  40002       APP-JSON 200  40002
+ds:doc           document          CHALLENGE 202 waf         CHALLENGE 202 waf
+```
+
+**All three API lanes reach the real application through the deployed transport,
+from a datacenter IP.** The document navigations behave exactly as section 1
+measured, and we never load one.
+
+The interesting column is the middle one. `cgpt:models` returns **401 Unauthorized
+to Node's TLS and 200 with the model list to the Chrome-fingerprinted sidecar**.
+Same IP, same endpoint, same headers — only the ClientHello and HTTP/2 framing
+differ. So Cloudflare does not merely fail to block the sidecar, it classifies
+the two requests differently and serves the Chrome-shaped one. The stealth layer
+is doing measurable work rather than being decorative.
+
+`cgpt:doc` was not challenged on this run (Cloudflare varies), which is a useful
+reminder that a single observation of the document path proves nothing either
+way. It is the API lanes that matter, and those were 3/3.
+
+---
+
 ## 2. Reliability — the number that actually answers "always works"
 
 4 rounds × 5 gates × 1 egress = 20 requests each. `--repeat 4`.
