@@ -14,16 +14,29 @@ set -eu
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BRIDGE_DIR="${BRIDGE_DIR:-$REPO_ROOT/../bridge}"
-[ -f "$BRIDGE_DIR/api_server.js" ] || { echo "start.sh: no bridge at $BRIDGE_DIR (set BRIDGE_DIR)"; exit 2; }
+[ -f "$BRIDGE_DIR/start.js" ] || { echo "start.sh: no bridge at $BRIDGE_DIR (set BRIDGE_DIR)"; exit 2; }
 
 DS_PORT="${DS_PORT:-8080}"
 PORT="${PORT:-8090}"
+SIDECAR_PORT="${SIDECAR_PORT:-8787}"
 export PORT
 
-echo "[start] bridge  -> 127.0.0.1:$DS_PORT"
+# The bridge is launched through start.js, NOT api_server.js, and that
+# distinction is the whole ballgame: start.js spawns the Go uTLS sidecar, and
+# api_server.js alone does not. Running api_server.js directly boots a bridge
+# whose every DeepSeek call dials a sidecar port nobody is serving, so the lane
+# is dead in the container while /healthz still cheerfully reports an account.
+#
+# SIDECAR and SIDECAR_LISTEN are also two different variables and both are
+# required: LISTEN is where start.js binds, SIDECAR is the address the bridge
+# DIALS. Setting only one produces exactly the same invisible failure.
+SIDECAR_BIN="${SIDECAR_BIN:-$BRIDGE_DIR/sidecar/ds-sidecar}"
+export SIDECAR_BIN SIDECAR_LISTEN="127.0.0.1:$SIDECAR_PORT" SIDECAR="127.0.0.1:$SIDECAR_PORT"
+
+echo "[start] bridge  -> 127.0.0.1:$DS_PORT  (sidecar on :$SIDECAR_PORT)"
 DS_BASE_URL="http://127.0.0.1:$DS_PORT" \
 PORT="$DS_PORT" \
-node "$BRIDGE_DIR/api_server.js" &
+node "$BRIDGE_DIR/start.js" &
 BRIDGE_PID=$!
 
 # Wait for the bridge to answer before pointing the relay at it. The relay

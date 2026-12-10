@@ -88,25 +88,43 @@ DEEPSEEK_TOKEN='...' DEEPSEEK_DEVICE_ID='...' \
 |---|---|---|
 | `PORT` (8090) | the unified relay | yes — everything talks to this |
 | `DS_PORT` (8080) | the DeepSeek bridge | loopback only |
+| `SIDECAR_PORT` (8787) | the Go uTLS sidecar | loopback only |
 
-`start.sh` starts the bridge, waits for `/healthz`, starts the relay, and reaps
-the bridge on `SIGTERM`/`SIGINT`/exit.
+`start.sh` starts the bridge **through `start.js`** (which spawns the sidecar),
+waits for `/healthz`, starts the relay, and reaps both on `SIGTERM`/`SIGINT`/exit.
 
-**There is no Dockerfile here on purpose.** The `docker build` path in this
-environment fails on a read-only buildx state directory, so any Dockerfile I
-shipped would be unverified — and an unverified container entrypoint is exactly
-the thing that fails at deploy time. `start.sh` is verified instead
-(`unified/start-test.sh`), and it is the same command a Dockerfile `CMD` would
-run, so wiring it up later is one line.
+> **`start.js`, not `api_server.js`.** Running `api_server.js` directly boots a
+> bridge whose every DeepSeek call dials a sidecar port nobody is serving — the
+> lane is dead while `/healthz` still reports an account and looks healthy.
+> Equally, `SIDECAR` (the address the bridge **dials**) and `SIDECAR_LISTEN`
+> (where `start.js` **binds**) are two different variables and both are required.
+
+### The image
 
 ```bash
-sh unified/start-test.sh   # 17 assertions + a teardown check, no credentials
+sh deploy/assemble.sh                       # stage one context from BOTH repos
+cd deploy/context
+DOCKER_BUILDKIT=0 docker build -f ../Dockerfile -t unified-relay .
+sh ../verify-image.sh                       # boot it at 0.1 CPU / 512 MB and assert both lanes
 ```
 
-The teardown check exists because the first version of `start.sh` ran the relay
-in the foreground and **orphaned the bridge**: a shell defers a signal trap until
-its foreground child exits, and the relay never exits. The test caught it. The
-relay is now backgrounded and `wait`ed on, so the trap fires promptly.
+`assemble.sh` exists because Render builds one service from one repo, and this
+stack needs both checkouts — the bridge owns the DeepSeek lane and the sidecar
+source, `re_lab` owns the ChatGPT lane and this relay. Staging is explicit rather
+than a broad wildcard, and it refuses to produce a context containing anything
+credential-shaped.
+
+`DOCKER_BUILDKIT=0` is needed only where buildx's activity directory is not
+writable; the Dockerfile is ordinary multi-stage and builds either way.
+
+Verified end to end through the built image at Render's real limits:
+
+```
+IMAGE VERIFY: ALL GREEN
+both lanes usable, gpt-5 -> chatgpt, deepseek-chat -> deepseek,
+stream terminates with [DONE] and carries no error frame,
+container memory 42.94 MiB / 512 MiB
+```
 
 ## Honest limits
 

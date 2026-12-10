@@ -7,15 +7,23 @@ B=/home/codespace/Dshtest/bridge
 
 node "$R/mockopenai.js" 9602 & M=$!
 node "$B/lib/mockds.js" 9611 & D=$!
-"$B/sidecar/ds-sidecar" & S=$!
 sleep 2
+
+# NO sidecar is started here on purpose. start.sh must bring up the whole stack
+# itself, sidecar included. An earlier version of this test started one manually,
+# which masked a real bug: start.sh was launching api_server.js instead of
+# start.js, so nothing spawned the sidecar and the DeepSeek lane would have been
+# dead in the container. The test passed anyway because its own sidecar happened
+# to be sitting on the port the bridge dials. Do not reintroduce that.
 
 # start.sh launches the bridge itself; everything DS_* below is inherited by it.
 BRIDGE_DIR="$B" \
   DS_BASE=http://127.0.0.1:9611/api/v0 \
   DEEPSEEK_TOKEN=P1_live \
   DEEPSEEK_DEVICE_ID=3d8632e8-b835-4582-b605-00612ef747e1 \
-  SIDECAR=127.0.0.1:8787 DS_NO_PROXY=1 PROXY_FARM=0 \
+  SIDECAR_BIN="$B/sidecar/ds-sidecar-static" \
+  SIDECAR_PORT=9795 \
+  DS_NO_PROXY=1 PROXY_FARM=0 \
   TOKENSTORE_FILE=/tmp/startup-state.json \
   CGPT_BASE=http://127.0.0.1:9602 \
   CGPT_SESSION_COOKIE='__Secure-next-auth.session-token=sess-live-1' \
@@ -55,6 +63,6 @@ else
   echo "ok: bridge was reaped with the supervisor"
 fi
 
-kill $M $D $S 2>/dev/null || true
+kill $M $D 2>/dev/null || true
 [ $fail -eq 0 ] && echo "START.SH: ALL GREEN" || echo "START.SH: FAILED"
 exit $fail

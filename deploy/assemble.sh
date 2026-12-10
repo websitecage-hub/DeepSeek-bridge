@@ -1,0 +1,66 @@
+#!/bin/sh
+# assemble.sh — stage a single Docker build context from BOTH repos.
+#
+#   sh deploy/assemble.sh && cd deploy/context && DOCKER_BUILDKIT=0 \
+#     docker build -t unified-relay .
+#
+# Why this exists: Render builds one service from one repository, but the
+# unified stack needs both checkouts (the bridge owns the DeepSeek lane and the
+# Go sidecar source; re_lab owns the ChatGPT lane and the unified relay). Rather
+# than duplicating the client into one repo and letting the two copies drift,
+# this stages exactly what the image needs into a scratch context.
+#
+# The staging is explicit and auditable on purpose - a build context is also a
+# thing that can leak, so nothing is copied by a broad wildcard.
+set -eu
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DS_ROOT="${DS_ROOT:-$(cd "$HERE/../.." && pwd)}"
+BRIDGE="$DS_ROOT/bridge"
+RE_LAB="$DS_ROOT/re_lab"
+OUT="$HERE/context"
+
+[ -f "$BRIDGE/start.js" ] || { echo "assemble.sh: no bridge at $BRIDGE"; exit 2; }
+[ -f "$RE_LAB/unified/relay.js" ] || { echo "assemble.sh: no unified relay at $RE_LAB"; exit 2; }
+
+rm -rf "$OUT"
+mkdir -p "$OUT/bridge" "$OUT/re_lab"
+
+# Excluded, with reasons:
+#   .git*, node_modules  not inputs to the image
+#   upstream/            fetched g4f reference sources, gitignored, large
+#   *.log                runtime noise
+#   ds-sidecar*          the Dockerfile rebuilds this from source, statically;
+#                        shipping the glibc dev binary would break on musl
+#   deploy/              the packaging scripts themselves. The image needs the
+#                        source, not the thing that copies it - and this file
+#                        contains credential-shaped patterns (the guard below),
+#                        so copying it would trip the very guard it implements.
+copy_tree() {
+  src="$1"; dst="$2"
+  tar -C "$src" -cf - \
+    --exclude='./.git' --exclude='./.git/*' \
+    --exclude='./node_modules' --exclude='./node_modules/*' \
+    --exclude='./upstream' --exclude='./upstream/*' \
+    --exclude='./.gocache' --exclude='./.gopath' \
+    --exclude='*.log' \
+    --exclude='./sidecar/ds-sidecar' --exclude='./sidecar/ds-sidecar-static' \
+    --exclude='./deploy' --exclude='./deploy/*' \
+    . | tar -C "$dst" -xf -
+}
+
+copy_tree "$BRIDGE" "$OUT/bridge"
+copy_tree "$RE_LAB" "$OUT/re_lab"
+
+# Prove the two things the image cannot boot without are actually present.
+[ -f "$OUT/bridge/start.js" ]      || { echo "assemble.sh: start.js missing from context"; exit 3; }
+[ -f "$OUT/bridge/sidecar/go.mod" ]|| { echo "assemble.sh: sidecar source missing (image cannot build it)"; exit 3; }
+[ -f "$OUT/re_lab/unified/start.sh" ] || { echo "assemble.sh: unified/start.sh missing"; exit 3; }
+
+# A credential must never ride along in a build context.
+if grep -rlE 'thk_live_|adm_[0-9a-f]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----' "$OUT" 2>/dev/null | head -5 | grep .; then
+  echo "assemble.sh: REFUSING - a credential-looking string is in the context"; exit 4
+fi
+
+printf 'context staged at %s\n' "$OUT"
+du -sh "$OUT" 2>/dev/null || true
