@@ -1,0 +1,14 @@
+HTTP/2 200 
+content-type: application/json
+content-length: 128
+date: Thu, 10 Dec 2026 18:45:20 GMT
+server: elb
+x-ds-served-by: chat
+x-ds-trace-id: b473747bb0bb6047dbc6aba51dbdef52
+strict-transport-security: max-age=31536000; includeSubDomains; preload
+x-content-type-options: nosniff
+x-cache: Miss from cloudfront
+via: 1.1 11d649b48d08841950335080f770eea8.cloudfront.net (CloudFront)
+x-amz-cf-pop: BOM78-P10
+x-amz-cf-id: ViTJoLG5vmGmIF-9bBoWC9evD2vYwdAugwGKmbIIid_D8njTDGZS8g==
+

@@ -1,0 +1,664 @@
+{
+  "generatedAt": "2026-12-10T18:54:05.313Z",
+  "results": [
+    {
+      "label": "direct",
+      "proxy": "direct",
+      "gates": {
+        "cgpt:doc": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": false,
+          "snippet": "4787 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+          "expect": "challenge-ok"
+        },
+        "cgpt:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{}",
+          "expect": "open"
+        },
+        "cgpt:models": {
+          "status": 401,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"detail\":\"Unauthorized\"}",
+          "expect": "open"
+        },
+        "ds:doc": {
+          "status": 202,
+          "waf": "challenge",
+          "cfMit": null,
+          "challenge": true,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "",
+          "expect": "challenge-ok"
+        },
+        "ds:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+          "expect": "open"
+        }
+      },
+      "exit": "4.240.18.227",
+      "identity": {
+        "status": "success",
+        "country": "India",
+        "countryCode": "IN",
+        "isp": "Microsoft Corporation",
+        "org": "Microsoft Azure Cloud (centralindia)",
+        "as": "AS8075 Microsoft Corporation",
+        "mobile": false,
+        "proxy": true,
+        "hosting": true,
+        "query": "4.240.18.227"
+      },
+      "errors": [],
+      "score": {
+        "transportOk": true,
+        "openApi": 3,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": false,
+        "flaggedProxy": true,
+        "identityGrade": "C"
+      }
+    },
+    {
+      "label": "203.86.122.227:3128 China Telecom Global Limited Hong Kong",
+      "proxy": "203.86.122.227:3128",
+      "gates": {
+        "cgpt:doc": {
+          "status": 403,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+          "expect": "challenge-ok"
+        },
+        "cgpt:api": {
+          "status": 403,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+          "expect": "open"
+        },
+        "cgpt:models": {
+          "status": 403,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+          "expect": "open"
+        },
+        "ds:doc": {
+          "status": 202,
+          "waf": "challenge",
+          "cfMit": null,
+          "challenge": true,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "",
+          "expect": "challenge-ok"
+        },
+        "ds:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+          "expect": "open"
+        }
+      },
+      "exit": "203.86.122.227",
+      "identity": {
+        "status": "success",
+        "country": "Hong Kong",
+        "countryCode": "HK",
+        "isp": "China Telecom Global Limited",
+        "org": "Cthki",
+        "as": "AS64079 China Telecom Global Limited",
+        "mobile": false,
+        "proxy": true,
+        "hosting": false,
+        "query": "203.86.122.227"
+      },
+      "errors": [],
+      "score": {
+        "transportOk": false,
+        "openApi": 1,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": true,
+        "flaggedProxy": true,
+        "identityGrade": "F"
+      }
+    },
+    {
+      "label": "102.244.78.61:8086 Orange CAM INTERNET Cameroon",
+      "proxy": "102.244.78.61:8086",
+      "gates": {
+        "cgpt:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{}",
+          "expect": "open"
+        },
+        "cgpt:models": {
+          "status": 401,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"detail\":\"Unauthorized\"}",
+          "expect": "open"
+        },
+        "ds:doc": {
+          "status": 202,
+          "waf": "challenge",
+          "cfMit": null,
+          "challenge": true,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "",
+          "expect": "challenge-ok"
+        },
+        "ds:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        }
+      },
+      "exit": "102.244.78.57",
+      "identity": {
+        "status": "success",
+        "country": "Cameroon",
+        "countryCode": "CM",
+        "isp": "Orange CAM INTERNET",
+        "org": "Orange Cameroun SA",
+        "as": "AS36912 Orange Cameroun SA",
+        "mobile": true,
+        "proxy": true,
+        "hosting": false,
+        "query": "102.244.78.57"
+      },
+      "errors": [
+        "cgpt:doc: proxy deadline",
+        "ds:api: proxy deadline"
+      ],
+      "score": {
+        "transportOk": false,
+        "openApi": 2,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": true,
+        "flaggedProxy": true,
+        "identityGrade": "F"
+      }
+    },
+    {
+      "label": "103.165.41.114:3128 PT iForte Global Internet Indonesia",
+      "proxy": "103.165.41.114:3128",
+      "gates": {
+        "cgpt:doc": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": false,
+          "snippet": "379e <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+          "expect": "challenge-ok"
+        },
+        "cgpt:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{}",
+          "expect": "open"
+        },
+        "cgpt:models": {
+          "status": 401,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"detail\":\"Unauthorized\"}",
+          "expect": "open"
+        },
+        "ds:doc": {
+          "status": 202,
+          "waf": "challenge",
+          "cfMit": null,
+          "challenge": true,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "",
+          "expect": "challenge-ok"
+        },
+        "ds:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+          "expect": "open"
+        }
+      },
+      "exit": "103.165.41.114",
+      "identity": {
+        "status": "success",
+        "country": "Indonesia",
+        "countryCode": "ID",
+        "isp": "PT iForte Global Internet",
+        "org": "Solusinet",
+        "as": "AS17995 PT iForte Global Internet",
+        "mobile": false,
+        "proxy": true,
+        "hosting": false,
+        "query": "103.165.41.114"
+      },
+      "errors": [],
+      "score": {
+        "transportOk": true,
+        "openApi": 3,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": true,
+        "flaggedProxy": true,
+        "identityGrade": "B"
+      }
+    },
+    {
+      "label": "188.132.150.149:8080 High Speed For Internet Services L.L.C Turkey",
+      "proxy": "188.132.150.149:8080",
+      "gates": {
+        "cgpt:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:models": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "ds:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "ds:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        }
+      },
+      "exit": null,
+      "identity": null,
+      "errors": [
+        "cgpt:doc: proxy deadline",
+        "cgpt:api: proxy deadline",
+        "cgpt:models: proxy deadline",
+        "ds:doc: proxy deadline",
+        "ds:api: proxy deadline"
+      ],
+      "score": {
+        "transportOk": false,
+        "openApi": 0,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": false,
+        "flaggedProxy": false,
+        "identityGrade": "F"
+      }
+    },
+    {
+      "label": "157.66.50.55:8080 PT BARAYA TELEKOMUNIKASI INDONESIA Indonesia",
+      "proxy": "157.66.50.55:8080",
+      "gates": {
+        "cgpt:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:models": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "ds:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "ds:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        }
+      },
+      "exit": null,
+      "identity": null,
+      "errors": [
+        "cgpt:doc: proxy deadline",
+        "cgpt:api: proxy deadline",
+        "cgpt:models: proxy deadline",
+        "ds:doc: proxy deadline",
+        "ds:api: proxy deadline"
+      ],
+      "score": {
+        "transportOk": false,
+        "openApi": 0,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": false,
+        "flaggedProxy": false,
+        "identityGrade": "F"
+      }
+    },
+    {
+      "label": "165.99.194.139:8080 PT Network Bumi Saridin Indonesia",
+      "proxy": "165.99.194.139:8080",
+      "gates": {
+        "cgpt:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{}",
+          "expect": "open"
+        },
+        "cgpt:models": {
+          "status": 401,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"detail\":\"Unauthorized\"}",
+          "expect": "open"
+        },
+        "ds:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "ds:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        }
+      },
+      "exit": null,
+      "identity": null,
+      "errors": [
+        "cgpt:doc: proxy deadline",
+        "ds:doc: proxy deadline",
+        "ds:api: proxy deadline"
+      ],
+      "score": {
+        "transportOk": false,
+        "openApi": 2,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": false,
+        "flaggedProxy": false,
+        "identityGrade": "F"
+      }
+    },
+    {
+      "label": "201.4.69.164:8080 High Speed For Internet Services L.L.C Turkey",
+      "proxy": "201.4.69.164:8080",
+      "gates": {
+        "cgpt:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:models": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "ds:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "ds:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        }
+      },
+      "exit": null,
+      "identity": null,
+      "errors": [
+        "cgpt:doc: proxy deadline",
+        "cgpt:api: proxy deadline",
+        "cgpt:models: proxy deadline",
+        "ds:doc: proxy deadline",
+        "ds:api: proxy deadline"
+      ],
+      "score": {
+        "transportOk": false,
+        "openApi": 0,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": false,
+        "flaggedProxy": false,
+        "identityGrade": "F"
+      }
+    },
+    {
+      "label": "139.135.63.90:8080 Cyber Internet Services (Private) Limited Pakistan",
+      "proxy": "139.135.63.90:8080",
+      "gates": {
+        "cgpt:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "cgpt:models": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        },
+        "ds:doc": {
+          "status": 202,
+          "waf": "challenge",
+          "cfMit": null,
+          "challenge": true,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "",
+          "expect": "challenge-ok"
+        },
+        "ds:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false
+        }
+      },
+      "exit": null,
+      "identity": null,
+      "errors": [
+        "cgpt:doc: proxy deadline",
+        "cgpt:api: proxy deadline",
+        "cgpt:models: proxy deadline",
+        "ds:api: proxy deadline"
+      ],
+      "score": {
+        "transportOk": false,
+        "openApi": 0,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": false,
+        "flaggedProxy": false,
+        "identityGrade": "F"
+      }
+    }
+  ]
+}

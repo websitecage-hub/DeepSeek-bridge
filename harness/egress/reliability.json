@@ -1,0 +1,1543 @@
+{
+  "generatedAt": "2026-12-10T22:20:23.006Z",
+  "results": [
+    {
+      "label": "direct",
+      "proxy": "direct",
+      "gates": {
+        "cgpt:doc": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": false,
+          "snippet": "1cb3 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+          "expect": "challenge-ok",
+          "ms": 198
+        },
+        "cgpt:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{}",
+          "expect": "open",
+          "ms": 97
+        },
+        "cgpt:models": {
+          "status": 401,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"detail\":\"Unauthorized\"}",
+          "expect": "open",
+          "ms": 81
+        },
+        "ds:doc": {
+          "status": 202,
+          "waf": "challenge",
+          "cfMit": null,
+          "challenge": true,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "",
+          "expect": "challenge-ok",
+          "ms": 20
+        },
+        "ds:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+          "expect": "open",
+          "ms": 167
+        }
+      },
+      "exit": "13.71.3.97",
+      "identity": {
+        "status": "success",
+        "country": "India",
+        "countryCode": "IN",
+        "isp": "Microsoft Corporation",
+        "org": "Microsoft Azure Cloud (centralindia)",
+        "as": "AS8075 Microsoft Corporation",
+        "mobile": false,
+        "proxy": false,
+        "hosting": true,
+        "query": "13.71.3.97"
+      },
+      "errors": [],
+      "rounds": [
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "602b <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 301
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 60
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 95
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 38
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 171
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "1000 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 175
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 55
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 93
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 20
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 189
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "1e23 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 199
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 63
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 86
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 22
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 167
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "1cb3 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 198
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 97
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 81
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 20
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 167
+          }
+        }
+      ],
+      "score": {
+        "transportOk": true,
+        "openApi": 3,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": false,
+        "flaggedProxy": false,
+        "identityGrade": "C"
+      },
+      "reliability": {
+        "rounds": 4,
+        "per": {
+          "cgpt:doc": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 0,
+            "answerRate": 1,
+            "openRate": 0,
+            "p50ms": 199,
+            "maxMs": 301
+          },
+          "cgpt:api": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 4,
+            "answerRate": 1,
+            "openRate": 1,
+            "p50ms": 63,
+            "maxMs": 97
+          },
+          "cgpt:models": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 4,
+            "answerRate": 1,
+            "openRate": 1,
+            "p50ms": 93,
+            "maxMs": 95
+          },
+          "ds:doc": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 0,
+            "answerRate": 1,
+            "openRate": 0,
+            "p50ms": 22,
+            "maxMs": 38
+          },
+          "ds:api": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 4,
+            "answerRate": 1,
+            "openRate": 1,
+            "p50ms": 171,
+            "maxMs": 189
+          }
+        },
+        "apiOpenRate": 1,
+        "answerRate": 1,
+        "perfect": true
+      }
+    },
+    {
+      "label": "203.86.122.227:3128",
+      "proxy": "203.86.122.227:3128",
+      "gates": {
+        "cgpt:doc": {
+          "status": 403,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+          "expect": "challenge-ok",
+          "ms": 896
+        },
+        "cgpt:api": {
+          "status": 403,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+          "expect": "open",
+          "ms": 643
+        },
+        "cgpt:models": {
+          "status": 403,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+          "expect": "open",
+          "ms": 471
+        },
+        "ds:doc": {
+          "status": 202,
+          "waf": "challenge",
+          "cfMit": null,
+          "challenge": true,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "",
+          "expect": "challenge-ok",
+          "ms": 1386
+        },
+        "ds:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+          "expect": "open",
+          "ms": 2500
+        }
+      },
+      "exit": "203.86.122.227",
+      "identity": {
+        "status": "success",
+        "country": "Hong Kong",
+        "countryCode": "HK",
+        "isp": "China Telecom Global Limited",
+        "org": "Cthki",
+        "as": "AS64079 China Telecom Global Limited",
+        "mobile": false,
+        "proxy": true,
+        "hosting": false,
+        "query": "203.86.122.227"
+      },
+      "errors": [],
+      "rounds": [
+        {
+          "cgpt:doc": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "challenge-ok",
+            "ms": 964
+          },
+          "cgpt:api": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "open",
+            "ms": 1639
+          },
+          "cgpt:models": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "open",
+            "ms": 399
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 637
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 1365
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "challenge-ok",
+            "ms": 2749
+          },
+          "cgpt:api": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "open",
+            "ms": 607
+          },
+          "cgpt:models": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "open",
+            "ms": 629
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 379
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 538
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "challenge-ok",
+            "ms": 380
+          },
+          "cgpt:api": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "open",
+            "ms": 395
+          },
+          "cgpt:models": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "open",
+            "ms": 2001
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 3278
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 495
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "challenge-ok",
+            "ms": 896
+          },
+          "cgpt:api": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "open",
+            "ms": 643
+          },
+          "cgpt:models": {
+            "status": 403,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "19ea <html> <head> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /> <style global>body{",
+            "expect": "open",
+            "ms": 471
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 1386
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 2500
+          }
+        }
+      ],
+      "score": {
+        "transportOk": false,
+        "openApi": 1,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": true,
+        "flaggedProxy": true,
+        "identityGrade": "F"
+      },
+      "reliability": {
+        "rounds": 4,
+        "per": {
+          "cgpt:doc": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 0,
+            "answerRate": 1,
+            "openRate": 0,
+            "p50ms": 964,
+            "maxMs": 2749
+          },
+          "cgpt:api": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 0,
+            "answerRate": 1,
+            "openRate": 0,
+            "p50ms": 643,
+            "maxMs": 1639
+          },
+          "cgpt:models": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 0,
+            "answerRate": 1,
+            "openRate": 0,
+            "p50ms": 629,
+            "maxMs": 2001
+          },
+          "ds:doc": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 0,
+            "answerRate": 1,
+            "openRate": 0,
+            "p50ms": 1386,
+            "maxMs": 3278
+          },
+          "ds:api": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 4,
+            "answerRate": 1,
+            "openRate": 1,
+            "p50ms": 1365,
+            "maxMs": 2500
+          }
+        },
+        "apiOpenRate": 0.3333333333333333,
+        "answerRate": 1,
+        "perfect": false
+      }
+    },
+    {
+      "label": "102.244.78.61:8086",
+      "proxy": "102.244.78.61:8086",
+      "gates": {
+        "cgpt:doc": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": false,
+          "open": false,
+          "blocked": false,
+          "snippet": "1000 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+          "expect": "challenge-ok",
+          "ms": 2409
+        },
+        "cgpt:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{}",
+          "expect": "open",
+          "ms": 1938
+        },
+        "cgpt:models": {
+          "status": 401,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"detail\":\"Unauthorized\"}",
+          "expect": "open",
+          "ms": 1988
+        },
+        "ds:doc": {
+          "status": 202,
+          "waf": "challenge",
+          "cfMit": null,
+          "challenge": true,
+          "json": false,
+          "open": false,
+          "blocked": true,
+          "snippet": "",
+          "expect": "challenge-ok",
+          "ms": 1790
+        },
+        "ds:api": {
+          "status": 200,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+          "expect": "open",
+          "ms": 2207
+        }
+      },
+      "exit": "102.244.78.57",
+      "identity": {
+        "status": "success",
+        "country": "Cameroon",
+        "countryCode": "CM",
+        "isp": "Orange CAM INTERNET",
+        "org": "Orange Cameroun SA",
+        "as": "AS36912 Orange Cameroun SA",
+        "mobile": true,
+        "proxy": true,
+        "hosting": false,
+        "query": "102.244.78.57"
+      },
+      "errors": [
+        "cgpt:api: proxy deadline"
+      ],
+      "rounds": [
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "1000 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 2461
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 1947
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 1953
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 2025
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 2255
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "1000 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 2408
+          },
+          "cgpt:api": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "open",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9001
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 1924
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 1782
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 2331
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "1e23 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 2388
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 1921
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 1950
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 1825
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 2260
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "1000 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 2409
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 1938
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 1988
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 1790
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 2207
+          }
+        }
+      ],
+      "score": {
+        "transportOk": true,
+        "openApi": 3,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": true,
+        "flaggedProxy": true,
+        "identityGrade": "B"
+      },
+      "reliability": {
+        "rounds": 4,
+        "per": {
+          "cgpt:doc": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 0,
+            "answerRate": 1,
+            "openRate": 0,
+            "p50ms": 2409,
+            "maxMs": 2461
+          },
+          "cgpt:api": {
+            "rounds": 4,
+            "answered": 3,
+            "open": 3,
+            "answerRate": 0.75,
+            "openRate": 0.75,
+            "p50ms": 1947,
+            "maxMs": 9001
+          },
+          "cgpt:models": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 4,
+            "answerRate": 1,
+            "openRate": 1,
+            "p50ms": 1953,
+            "maxMs": 1988
+          },
+          "ds:doc": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 0,
+            "answerRate": 1,
+            "openRate": 0,
+            "p50ms": 1825,
+            "maxMs": 2025
+          },
+          "ds:api": {
+            "rounds": 4,
+            "answered": 4,
+            "open": 4,
+            "answerRate": 1,
+            "openRate": 1,
+            "p50ms": 2260,
+            "maxMs": 2331
+          }
+        },
+        "apiOpenRate": 0.9166666666666666,
+        "answerRate": 0.95,
+        "perfect": false
+      }
+    },
+    {
+      "label": "103.165.41.114:3128",
+      "proxy": "103.165.41.114:3128",
+      "gates": {
+        "cgpt:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false,
+          "ms": 9003
+        },
+        "cgpt:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false,
+          "ms": 9000
+        },
+        "cgpt:models": {
+          "status": 401,
+          "waf": null,
+          "cfMit": null,
+          "challenge": false,
+          "json": true,
+          "open": true,
+          "blocked": false,
+          "snippet": "{\"detail\":\"Unauthorized\"}",
+          "expect": "open",
+          "ms": 4559
+        },
+        "ds:doc": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "challenge-ok",
+          "open": false,
+          "blocked": false,
+          "challenge": false,
+          "ms": 9005
+        },
+        "ds:api": {
+          "status": null,
+          "error": "proxy deadline",
+          "expect": "open",
+          "open": false,
+          "blocked": false,
+          "challenge": false,
+          "ms": 9005
+        }
+      },
+      "exit": "103.165.41.114",
+      "identity": {
+        "status": "success",
+        "country": "Indonesia",
+        "countryCode": "ID",
+        "isp": "PT iForte Global Internet",
+        "org": "Solusinet",
+        "as": "AS17995 PT iForte Global Internet",
+        "mobile": false,
+        "proxy": true,
+        "hosting": false,
+        "query": "103.165.41.114"
+      },
+      "errors": [
+        "cgpt:models: proxy deadline",
+        "ds:api: proxy deadline",
+        "cgpt:doc: proxy deadline",
+        "cgpt:models: proxy deadline",
+        "ds:doc: proxy deadline",
+        "cgpt:doc: proxy deadline",
+        "cgpt:api: proxy deadline",
+        "ds:doc: proxy deadline",
+        "ds:api: proxy deadline"
+      ],
+      "rounds": [
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "1000 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 2156
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 8278
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 5743
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 776
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 4557
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": false,
+            "open": false,
+            "blocked": false,
+            "snippet": "1000 <!DOCTYPE html><html class=\"chatgpt-theme\" lang=\"en-US\" dir=\"ltr\" data-theme=\"light\" data-appearance-preset=\"codex",
+            "expect": "challenge-ok",
+            "ms": 2866
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 4681
+          },
+          "cgpt:models": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "open",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9000
+          },
+          "ds:doc": {
+            "status": 202,
+            "waf": "challenge",
+            "cfMit": null,
+            "challenge": true,
+            "json": false,
+            "open": false,
+            "blocked": true,
+            "snippet": "",
+            "expect": "challenge-ok",
+            "ms": 2190
+          },
+          "ds:api": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "open",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9000
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "challenge-ok",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9003
+          },
+          "cgpt:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{}",
+            "expect": "open",
+            "ms": 885
+          },
+          "cgpt:models": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "open",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9002
+          },
+          "ds:doc": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "challenge-ok",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9002
+          },
+          "ds:api": {
+            "status": 200,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"code\":40002,\"msg\":\"Missing Token\",\"data\":null,\"toast\":{\"content\":\"You have signed out of your account, please log in a",
+            "expect": "open",
+            "ms": 2116
+          }
+        },
+        {
+          "cgpt:doc": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "challenge-ok",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9003
+          },
+          "cgpt:api": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "open",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9000
+          },
+          "cgpt:models": {
+            "status": 401,
+            "waf": null,
+            "cfMit": null,
+            "challenge": false,
+            "json": true,
+            "open": true,
+            "blocked": false,
+            "snippet": "{\"detail\":\"Unauthorized\"}",
+            "expect": "open",
+            "ms": 4559
+          },
+          "ds:doc": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "challenge-ok",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9005
+          },
+          "ds:api": {
+            "status": null,
+            "error": "proxy deadline",
+            "expect": "open",
+            "open": false,
+            "blocked": false,
+            "challenge": false,
+            "ms": 9005
+          }
+        }
+      ],
+      "score": {
+        "transportOk": false,
+        "openApi": 1,
+        "apiTotal": 3,
+        "closedByChallenge": 0,
+        "residential": true,
+        "flaggedProxy": true,
+        "identityGrade": "F"
+      },
+      "reliability": {
+        "rounds": 4,
+        "per": {
+          "cgpt:doc": {
+            "rounds": 4,
+            "answered": 2,
+            "open": 0,
+            "answerRate": 0.5,
+            "openRate": 0,
+            "p50ms": 9003,
+            "maxMs": 9003
+          },
+          "cgpt:api": {
+            "rounds": 4,
+            "answered": 3,
+            "open": 3,
+            "answerRate": 0.75,
+            "openRate": 0.75,
+            "p50ms": 8278,
+            "maxMs": 9000
+          },
+          "cgpt:models": {
+            "rounds": 4,
+            "answered": 2,
+            "open": 2,
+            "answerRate": 0.5,
+            "openRate": 0.5,
+            "p50ms": 9000,
+            "maxMs": 9002
+          },
+          "ds:doc": {
+            "rounds": 4,
+            "answered": 2,
+            "open": 0,
+            "answerRate": 0.5,
+            "openRate": 0,
+            "p50ms": 9002,
+            "maxMs": 9005
+          },
+          "ds:api": {
+            "rounds": 4,
+            "answered": 2,
+            "open": 2,
+            "answerRate": 0.5,
+            "openRate": 0.5,
+            "p50ms": 9000,
+            "maxMs": 9005
+          }
+        },
+        "apiOpenRate": 0.5833333333333334,
+        "answerRate": 0.55,
+        "perfect": false
+      }
+    }
+  ]
+}

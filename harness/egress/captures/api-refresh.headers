@@ -1,0 +1,20 @@
+HTTP/2 200 
+content-type: text/html; charset=utf-8
+content-length: 8620
+date: Thu, 10 Dec 2026 18:45:20 GMT
+server: elb
+vary: Accept-Encoding
+content-security-policy: frame-ancestors 'none'
+cache-control: no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0
+pragma: no-cache
+expires: 0
+set-cookie: ds_session_id=be15dd65fde14837818236a321c5b035; Path=/; HttpOnly; Secure; SameSite=Strict
+x-ds-served-by: chat
+x-ds-trace-id: 85dbf690dcefb850150f2549e2c86a43
+strict-transport-security: max-age=31536000; includeSubDomains; preload
+x-content-type-options: nosniff
+x-cache: Miss from cloudfront
+via: 1.1 e38fa52c96dc5cfd2a6e8c15e77e685c.cloudfront.net (CloudFront)
+x-amz-cf-pop: BOM78-P11
+x-amz-cf-id: aYgorhCu-gcEw_NiZJYZ7g7jHen5LhiMyAXgPDPvt_y2R66lNItv8A==
+

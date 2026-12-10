@@ -1,0 +1,23 @@
+HTTP/2 403 
+date: Thu, 10 Dec 2026 18:45:32 GMT
+content-type: text/html; charset=UTF-8
+content-length: 8704
+accept-ch: Sec-CH-UA-Bitness, Sec-CH-UA-Arch, Sec-CH-UA-Full-Version, Sec-CH-UA-Mobile, Sec-CH-UA-Model, Sec-CH-UA-Platform-Version, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform, Sec-CH-UA, UA-Bitness, UA-Arch, UA-Full-Version, UA-Mobile, UA-Model, UA-Platform-Version, UA-Platform, UA
+cf-mitigated: challenge
+x-frame-options: SAMEORIGIN
+server: cloudflare
+critical-ch: Sec-CH-UA-Bitness, Sec-CH-UA-Arch, Sec-CH-UA-Full-Version, Sec-CH-UA-Mobile, Sec-CH-UA-Model, Sec-CH-UA-Platform-Version, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform, Sec-CH-UA, UA-Bitness, UA-Arch, UA-Full-Version, UA-Mobile, UA-Model, UA-Platform-Version, UA-Platform, UA
+cross-origin-embedder-policy: require-corp
+cross-origin-opener-policy: same-origin
+cross-origin-resource-policy: same-origin
+origin-agent-cluster: ?1
+permissions-policy: accelerometer=(),camera=(),clipboard-read=(),clipboard-write=(),geolocation=(),gyroscope=(),hid=(),magnetometer=(),microphone=(),payment=(),publickey-credentials-get=(),screen-wake-lock=(),serial=(),sync-xhr=(),usb=(),xr-spatial-tracking=*
+referrer-policy: same-origin
+server-timing: chlray;desc="a67e683fbd1947e1"
+x-content-type-options: nosniff
+strict-transport-security: max-age=31536000; includeSubDomains; preload
+set-cookie: __cf_bm=pTI2gANGLEUkyUAHEhH045AkcfdZleZbtXPA1m533mQ-1796928332.7593112-1.0.1.1-slxkzH0OzKqRoXM_pFigicaagUsf6YYZk58bcnlHs4ZC.4yJASu7TR8eGudyfwtWXv7JV3J0HEzgBOSfE_L34.cvpaz4KA.aYYux3Q_LLCc4TCg6S_G8HTQ6w_kGotGJ; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=chatgpt.com; Expires=Thu, 10 Dec 2026 19:15:32 GMT
+report-to: {"group":"cf-nel","max_age":604800,"endpoints":[{"url":"https://a.nel.cloudflare.com/report/v4?s=SomkNYfeEGgbQhK%2FO6wK6Isk2x0MfjneCaxmZ4WfmDft%2Bvdf4O0wAN8%2BAUujS9VuBi3agFTlLk3ppY8zfXcgpF3nXgoZSAaWR5FBPiwDTUygSxeArauDmaY0OqXh"}]}
+nel: {"report_to":"cf-nel","success_fraction":0.01,"max_age":604800}
+cf-ray: a67e683fbd1947e1-BOM
+

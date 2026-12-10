@@ -17,6 +17,7 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const sentinel = require('./lib/sentinel');
+const { processTurnstileNew } = require('./lib/turnstile_vm');
 const { ChatGptAuth } = require('./lib/cgpt_auth');
 
 const PORT = 9502;
@@ -82,12 +83,24 @@ async function waitPort(p, tries = 60) {
   console.log('\n7. live round trip: requirements -> proof -> chat');
   const live = new ChatGptAuth({ base: BASE, cookies: { '__Secure-next-auth.session-token': 'sess-live-1' } });
   const tok = await live.token({ force: true });
-  const reqRes = await fetch(`${BASE}/backend-api/sentinel/chat-requirements`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  // The mock gates chat-requirements on the access token, so this call has to
+  // carry it. It didn't between 5991dda and now: that commit added the auth
+  // check to mockopenai.js and left this request bare, so the suite sat at
+  // 15/18 with a 401 silently standing in for the challenge. `tok` was already
+  // minted on the line above and simply never used.
+  const reqRes = await fetch(`${BASE}/backend-api/sentinel/chat-requirements`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${tok.token}` }, body: JSON.stringify({ p: reqTok.token }) });
   const chal = await reqRes.json();
-  check('got a real challenge from the mock', !!chal.proofofwork && chal.proofofwork.required === true);
+  check('got a real challenge from the mock', !!chal.proofofwork && chal.proofofwork.required === true, `HTTP ${reqRes.status}`);
 
   const proof = sentinel.generateProofToken({ ...chal.proofofwork, userAgent: 'Mozilla/5.0 (test)' });
   check('solved the gAAAAAB challenge', proof.ok, `${proof.attempts} attempts, prefix ${proof.token.slice(0, 8)}`);
+
+  // The mock demands a turnstile token as well, and the blob is locked with the
+  // SAME p we sent — this is the one place where reusing p verbatim (rather than
+  // regenerating it) is load-bearing. Solved with the production helper so the
+  // suite exercises the real VM rather than a stand-in.
+  const tsToken = processTurnstileNew(chal.turnstile.dx, reqTok.token, 'Mozilla/5.0 (test)');
+  check('solved the turnstile blob with p as the key', tsToken === Buffer.from('TS-PASS', 'utf8').toString('base64'), tsToken);
 
   const chatRes = await fetch(`${BASE}/backend-api/f/conversation`, {
     method: 'POST',
@@ -96,6 +109,7 @@ async function waitPort(p, tries = 60) {
       authorization: `Bearer ${tok.token}`,
       'openai-sentinel-chat-requirements-token': chal.token,
       'openai-sentinel-proof-token': proof.token,
+      'openai-sentinel-turnstile-token': tsToken,
     },
     body: JSON.stringify({ messages: [{ author: { role: 'user' }, content: { content_type: 'text', parts: ['hello sentinel'] } }] }),
   });

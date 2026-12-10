@@ -1,0 +1,85 @@
+
+=== EGRESS CHARACTERIZATION ===
+generated 2026-12-10T18:52:03.899Z
+
+For each egress: what the two targets actually do.
+
+egress                            exit-ip          asn/isp                   dc/mob/px  api-open doc     grade
+--------------------------------------------------------------------------------------------------------------
+direct                            4.240.18.227     Microsoft Corporation     DC/-/PX    3/3      200,chalC
+203.86.122.227:3128 China Telecom 203.86.122.227   China Telecom Global Limi res/-/PX   1/3      403,chalF
+102.244.78.61:8086 Orange CAM INTE102.244.78.57    Orange CAM INTERNET       res/mob/PX 3/3      200,chalB
+103.165.41.114:3128 PT iForte Glob103.165.41.114   PT iForte Global Internet res/-/PX   3/3      err,chalB
+188.132.150.149:8080 High Speed Fo-                -                         ?/-/-      1/3      err,err F
+157.66.50.55:8080 PT BARAYA TELEKO-                -                         ?/-/-      0/3      err,chalF
+165.99.194.139:8080 PT Network Bum-                -                         ?/-/-      0/3      err,err F
+201.4.69.164:8080 High Speed For I-                -                         ?/-/-      1/3      err,chalF
+139.135.63.90:8080 Cyber Internet -                -                         ?/-/-      1/3      200,chalF
+
+--- per-gate detail ---
+
+direct  [C]
+    cgpt:doc     document  HTTP 200
+    cgpt:api     api       HTTP 200 OPEN
+    cgpt:models  api       HTTP 401 OPEN
+    ds:doc       document  HTTP 202 CHALLENGE
+    ds:api       api       HTTP 200 OPEN
+
+203.86.122.227:3128 China Telecom Global Limited Hong Kong  [F]
+    cgpt:doc     document  HTTP 403
+    cgpt:api     api       HTTP 403
+    cgpt:models  api       HTTP 403
+    ds:doc       document  HTTP 202 CHALLENGE
+    ds:api       api       HTTP 200 OPEN
+
+102.244.78.61:8086 Orange CAM INTERNET Cameroon  [B]
+    cgpt:doc     document  HTTP 200
+    cgpt:api     api       HTTP 200 OPEN
+    cgpt:models  api       HTTP 401 OPEN
+    ds:doc       document  HTTP 202 CHALLENGE
+    ds:api       api       HTTP 200 OPEN
+
+103.165.41.114:3128 PT iForte Global Internet Indonesia  [B]
+    cgpt:doc     document  ERR proxy deadline
+    cgpt:api     api       HTTP 200 OPEN
+    cgpt:models  api       HTTP 401 OPEN
+    ds:doc       document  HTTP 202 CHALLENGE
+    ds:api       api       HTTP 200 OPEN
+
+188.132.150.149:8080 High Speed For Internet Services L.L.C Turkey  [F]
+    cgpt:doc     document  ERR proxy deadline
+    cgpt:api     api       HTTP 200 OPEN
+    cgpt:models  api       ERR proxy deadline
+    ds:doc       document  ERR proxy deadline
+    ds:api       api       ERR proxy deadline
+
+157.66.50.55:8080 PT BARAYA TELEKOMUNIKASI INDONESIA Indonesia  [F]
+    cgpt:doc     document  ERR proxy deadline
+    cgpt:api     api       ERR proxy deadline
+    cgpt:models  api       ERR proxy deadline
+    ds:doc       document  HTTP 202 CHALLENGE
+    ds:api       api       ERR proxy deadline
+
+165.99.194.139:8080 PT Network Bumi Saridin Indonesia  [F]
+    cgpt:doc     document  ERR proxy deadline
+    cgpt:api     api       ERR proxy deadline
+    cgpt:models  api       ERR proxy deadline
+    ds:doc       document  ERR proxy deadline
+    ds:api       api       ERR proxy deadline
+
+201.4.69.164:8080 High Speed For Internet Services L.L.C Turkey  [F]
+    cgpt:doc     document  ERR proxy deadline
+    cgpt:api     api       ERR proxy deadline
+    cgpt:models  api       HTTP 401 OPEN
+    ds:doc       document  HTTP 202 CHALLENGE
+    ds:api       api       ERR proxy deadline
+
+139.135.63.90:8080 Cyber Internet Services (Private) Limited Pakistan  [F]
+    cgpt:doc     document  HTTP 200
+    cgpt:api     api       HTTP 200 OPEN
+    cgpt:models  api       ERR proxy deadline
+    ds:doc       document  HTTP 202 CHALLENGE
+    ds:api       api       ERR proxy deadline
+
+summary: 3/9 usable (A/B/C), 6 unusable
+best: 102.244.78.61:8086 Orange CAM INTERNET Cameroon  grade=B  exit=102.244.78.57
