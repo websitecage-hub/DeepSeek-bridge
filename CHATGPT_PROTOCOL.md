@@ -294,3 +294,56 @@ The VM reads a fabricated `window`: `navigator.UserAgent` (from config),
 values, and a `getBoundingClientRect()` returning captured Arial 12px metrics
 (24.6875 x 18) rather than a length estimate, which overstates the width ~3.5x
 because combining marks are zero-width. All verified by the probes above.
+
+---
+
+## 8. DeepSeek — the encrypted refresh, mechanised
+
+The one open question on the DeepSeek side was whether `/users/refresh_token` is
+a genuine no-op or merely the wrong request shape. Production answered:
+
+```
+POST /users/refresh_token   {"device_id": "..."}      (plaintext)
+-> HTTP 200   {"code": 0}    (empty body, no token)
+```
+
+...for a token that had already been revoked. A call that reports success and
+returns nothing is indistinguishable from a working keepalive, which is exactly
+why the old keepalive logged `[auth] keepalive ok (code=0)` for a dead lane.
+
+The hypothesis: the endpoint honours the **encrypted envelope** the web client
+uses for every `/api/v0/users/*` body — AES-128-CBC with the key+IV wrapped
+RSA-OAEP-SHA256 and delivered in `x-request-encryption-key`. The plaintext call
+is not the call the server serves.
+
+`bridge/lib/dsauth.js::refreshEncrypted()` is that call. `mockds.js` with
+`MOCK_DS_REFRESH_STRICT=1` reproduces production's plaintext answer **byte for
+byte** and only issues a `user_token` when the envelope arrives, so the two
+readings are separated mechanically rather than by argument:
+
+```
+plaintext refresh   -> 200, code 0, token null      (production's dead end)
+encrypted refresh   -> 200, code 0, user_token
+  header x-request-encryption-key: 344 b64 chars  (RSA-2048 ciphertext)
+  body: 64 bytes, NOT JSON, AES block-aligned
+```
+
+Both outcomes are asserted in `bridge/test-ds-refresh.js` (15/15), and the
+freshly minted token is then accepted by `/users/current`.
+
+**Still unconfirmed against production** — the account is suspended until the
+12th. When it is back, the live experiment is one command against the real
+endpoint, and its answer decides whether the DeepSeek half can re-mint at all or
+whether it is stuck on human-supplied tokens like ChatGPT's session cookie.
+
+### The asymmetry worth remembering
+
+| | ChatGPT | DeepSeek |
+|---|---|---|
+| long-lived secret | `__Secure-next-auth.session-token` cookie | `userToken` |
+| remint mechanism | `GET /api/auth/session` — **proven** in use, self-renewing | `POST /users/refresh_token` + envelope — **unconfirmed** |
+| fallback | Auth0 refresh token inside the JWE | password login, but `POST /users/login` answers 202 (risk verification) |
+
+ChatGPT re-mints from a 90-day cookie and needs a human roughly never. DeepSeek
+may end up needing a human whenever the token dies. That difference is the single
+biggest determinant of how "always works" either half can actually be.
