@@ -219,3 +219,78 @@ Reading 2 is testable and is the first experiment of the DeepSeek half: send the
 refresh with the same envelope as login and see whether a real `user_token`
 comes back. `crypt.py` for ChatGPT is the same shape of envelope, which is why
 both platforms belong in one relay rather than two.
+
+---
+
+## 7. Turnstile VM — ported to Node and differentially verified
+
+`lib/turnstile_vm.js` is a full port of the reference (`upstream/turnstile_vm.py`),
+which is the transcription of the VM (`Et`) inside
+`https://chatgpt.com/sentinel/<v>/sdk.js`, loaded via
+`/backend-api/sentinel/frame.html`.
+
+Contract:
+
+```
+token = b64( run( JSON.parse( xor( b64decode(dx), p ) ) ) )
+```
+
+`dx` is the `turnstile.dx` blob from `sentinel/chat-requirements`, and `p` is
+the requirements token the client itself supplied — so the challenge is
+decrypted with a key we chose.
+
+**25 opcodes**, all exercised. **The register map is the dispatch table**: a
+write into register N destroys opcode N for the rest of the run. That is the
+obfuscation, and it is load-bearing — an early probe of mine died because it
+stored `"10"` in register 2 and silently lost opcode 2. Real programs put data
+in high registers, or rebind opcodes on purpose.
+
+Verification is **differential**: `tools/gen_vm_vectors.py` runs the *reference*
+implementation, XOR/base64-wraps each program into a real `dx` blob, and records
+what it resolves to. `test-vm-diff.js` replays those blobs through the port.
+
+```
+vectors: 200
+match:   200
+differ:  0
+persona probes (navigator/document/screen/language/op11/clobber): 6/6
+```
+
+The corpus is only meaningful because the resolved value is a *computed*
+register. Opcode 3 takes its argument RAW — `[3, N]` resolves the number N, not
+register N — so a program dereferences it as `[7, 3, src]`, calling the handler
+that *is* register 3 with register `src` evaluated. An earlier version of the
+generator used `[3, N]` everywhere and every one of its vectors trivially
+resolved to a literal.
+
+### Four divergences from the reference
+
+Three of these are cases where the port is deliberately **more** correct than
+the Python transcription, because the real target is a JavaScript engine.
+
+| # | Divergence | Reference | Port | Which is right |
+|---|---|---|---|---|
+| 1 | `op6`/`op24` index the register map | `regs` is int-keyed, so `obj.get(_to_str(key))` always misses -> `undefined` | string-keyed, hits | **port** — JS object keys are strings |
+| 2 | Handler called with excess arguments | `handler(*args)` raises `TypeError` and rejects the whole VM | extra args ignored | **port** — JS ignores extras |
+| 3 | `op15` and container `toStr` | `json.dumps`: `{"a": 1}`, ensure_ascii | `JSON.stringify`: `{"a":1}`, raw UTF-8 | **must be A/B'd live**; port defaults to the reference form via `pyJson` |
+| 4 | Integral floats | `2.0` stays a float, stringifies `"2.0"` | `JSON.parse` collapses it to `2`, stringifies `"2"` | unrepresentable in JS after parsing |
+
+#1 and #2 were found by the differential test failing, which is exactly what it
+is for. #3 is the first thing to flip against a live challenge.
+
+### A real porting bug the test caught
+
+The first `xorCipher` wrote into a `Buffer`, which truncates every result to 8
+bits. Any character above U+00FF desynchronised after a second XOR, so
+`xor("中文", "=")` twice was not an identity. The reference does
+`chr(ord(c) ^ ord(k[i]))` — **code point** wise, one key step per character, on
+a `str`. The port now does the same, and decodes the blob as UTF-8 rather than
+latin1 to match `raw.decode("utf-8", "replace")`.
+
+### Persona
+
+The VM reads a fabricated `window`: `navigator.UserAgent` (from config),
+`document.location` = the sentinel frame URL, `screen` 1600x900, desktop Chrome
+values, and a `getBoundingClientRect()` returning captured Arial 12px metrics
+(24.6875 x 18) rather than a length estimate, which overstates the width ~3.5x
+because combining marks are zero-width. All verified by the probes above.
