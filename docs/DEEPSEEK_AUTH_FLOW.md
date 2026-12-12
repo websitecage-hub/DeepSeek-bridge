@@ -119,15 +119,52 @@ like a new session, and that this is why tokens die. It is not:
 So it is a browser-tab identifier, not a credential, and the bridge does not need
 it. Recorded here because it is a plausible fix that costs a day and does nothing.
 
-## The one thing that is actually load-bearing and unmeasured
+## The transport is solved. Survival is not. — measured 2026-12-12
 
-Everything above is protocol. The remaining risk is **account-level**: from a US
-datacenter IP carrying an Indian Android identity, a working `userToken` was
-revoked in **~4 minutes** (recorded 2026-12-08, before the WAF finding). Nothing
-in the request chain was wrong; the token simply stopped working, and
-`GET /users/current` is the only call that says so honestly (`code 40003`, served
-with HTTP 200).
+Everything above is protocol, and with a real account token the whole lane was
+driven end to end from a datacenter IP:
 
-That is a risk-engine decision about *who appears to be asking*, not about our
-crypto, and it is the last open question in the whole DeepSeek lane. It needs a
-live account to measure, which is the next step.
+```
+1.  token        HTTP 200  code=0  ALIVE
+    account      id=99a2b60e-… email=wa****94@gmail.com
+1b. session      9295e45c-b102-40a2-ad03-8c9735708ac5
+2.  challenge    difficulty=144000  target=/api/v0/chat/completion
+3.  solved       answer=101444 in 71ms  self-verified=true
+4.  chat         HTTP 200  assistant text: "PONG"   (1316ms end to end)
+```
+
+No login, no captcha, no AWS WAF token, no cookies. `tools/probe-ds-chat.js`
+reproduces exactly that. The DeepSeek lane works.
+
+Three minutes later the same token answered `{"code":40003,"msg":"Authorization
+Failed"}` — three checks in a row, from a plain `GET /users/current`.
+
+```
+token captured   2026-12-12T03:44:56Z
+live chat        ~2026-12-12T08:07Z     <- real assistant text
+dead             2026-12-12T08:10Z     <- code 40003
+```
+
+So it lived ~4.5 h, and died within ~3 minutes of the chat. This is the same
+shape as the earlier record (installed 21:28Z, revoked 21:32Z: ~4 minutes) and
+the same shape as what the public projects complain about. **The request chain is
+not the problem; the risk engine's opinion of who is asking is.**
+
+Identity in play: Indian Android (`locale en_IN`, TZ +05:30, TECNO KE5 device id
+`3d8632e8-…`). Egress: US datacenter. That mismatch is the obvious candidate.
+
+### The next experiment, and it is free
+
+Two hypotheses, both cheap to distinguish now that survival is measurable:
+
+1. **Region mismatch.** An Indian identity over US datacenter egress is exactly
+   the profile a risk engine revokes. Fix by matching them — either move the
+   identity to the egress region (`DEEPSEEK_LOCALE=en_US`, `DEEPSEEK_TZ_OFFSET=-300`,
+   a US device profile) or move the egress to the identity (an Indian residential
+   exit). The first is free and needs no proxy at all.
+2. **Egress class.** Any datacenter IP, in any region, gets revoked. Then the
+   answer is residential/mobile in the account's own country.
+
+`tools/probe-token-survival.js --exercise` measures both: feed it a fresh token,
+run it once direct and once with `PROXY_LIST=<in-region exit>`, and compare the
+lifetimes. That is a number, not a guess.
