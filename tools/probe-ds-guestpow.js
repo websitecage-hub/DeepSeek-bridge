@@ -194,6 +194,91 @@ async function acceptance(targetPath) {
   return false;
 }
 
+/**
+ * Walk the auth chain gate by gate and report which gate stops us.
+ *
+ * No credentials, no cookies, and explicitly no real mailbox: every email used
+ * is on a reserved, undeliverable domain (`example.invalid`), so nothing can be
+ * dispatched to a third party even if the server accepts the request.
+ */
+async function flow() {
+  const crypto = require('crypto');
+  const steps = [
+    {
+      name: 'create_email_verification_code / scenario=register',
+      target: '/v0/users/create_email_verification_code',
+      url: `${BASE}/users/create_email_verification_code`,
+      body: {
+        email: 'probe@example.invalid', locale: 'en_US', scenario: 'register',
+        device_id: crypto.randomUUID(), turnstile_token: '', hcaptcha_token: '',
+        shumei_verification: { rid: 'probe-rid', region: 'in' },
+      },
+      expect: 'reaches business logic (complains about the email, not the captcha)',
+    },
+    {
+      name: 'create_email_verification_code / scenario=reset_password',
+      target: '/v0/users/create_email_verification_code',
+      url: `${BASE}/users/create_email_verification_code`,
+      body: {
+        email: 'probe@example.invalid', locale: 'en_US', scenario: 'reset_password',
+        device_id: crypto.randomUUID(), turnstile_token: '', hcaptcha_token: '',
+        shumei_verification: { rid: 'probe-rid', region: 'in' },
+      },
+      expect: 'stopped by the captcha (RECAPTCHA_VERIFY_FAILED)',
+    },
+    {
+      name: 'create_email_verification_code / scenario=normal (invalid enum)',
+      target: '/v0/users/create_email_verification_code',
+      url: `${BASE}/users/create_email_verification_code`,
+      body: {
+        email: 'probe@example.invalid', locale: 'en_US', scenario: 'normal',
+        device_id: crypto.randomUUID(), turnstile_token: '', hcaptcha_token: '',
+        shumei_verification: { rid: 'probe-rid', region: 'in' },
+      },
+      expect: 'schema rejection: normal is not a valid scenario',
+    },
+    {
+      name: 'register (nested payload)',
+      target: '/v0/users/register',
+      url: `${BASE}/users/register`,
+      body: {
+        region: 'US', locale: 'en_US',
+        payload: { email: 'probe@example.invalid', email_verification_code: '000000', password: 'Zx9probePassw0rd' },
+      },
+      expect: 'the validator now names the INNER payload fields, not the outer ones',
+    },
+  ];
+
+  console.log('the auth ladder, gate by gate  (no credentials, no real mailbox)\n');
+  let reached = 0;
+  for (const s of steps) {
+    let challenge;
+    try {
+      const g = await getChallenge(s.target);
+      if (!g.ok) { console.log(`  ${s.name}\n    no challenge: ${g.why}\n`); continue; }
+      challenge = g.challenge;
+    } catch (e) { console.log(`  ${s.name}\n    challenge error: ${e.message}\n`); continue; }
+
+    const ans = dspow.solve(challenge);
+    const [, hval] = dspow.guestHeaders(challenge, ans);
+
+    const bare = await post(s.url, s.body);
+    const withPow = await post(s.url, s.body, { 'X-DS-Guest-PoW-Response': hval });
+
+    const advanced = !/40300|Missing Header/i.test(describe(withPow));
+    if (advanced) reached++;
+
+    console.log(`  ${s.name}`);
+    console.log(`    difficulty ${String(challenge.difficulty).padStart(6)}   answer ${ans}   self-verified ${dspow.verify(challenge, ans)}`);
+    console.log(`    without PoW : ${describe(bare)}`);
+    console.log(`    with    PoW : ${describe(withPow)}`);
+    console.log(`    expected    : ${s.expect}`);
+    console.log('');
+  }
+  console.log(`  ${reached}/${steps.length} requests passed the PoW gate`);
+  return reached === steps.length;
+}
+
 (async () => {
   if (has('--no-net')) {
     for (const r of dspow.selftest()) {
@@ -201,6 +286,9 @@ async function acceptance(targetPath) {
     }
     process.exit(0);
   }
-  const ok = has('--matrix') ? await matrix() : await acceptance(arg('target', '/v0/users/register'));
+  let ok;
+  if (has('--flow')) ok = await flow();
+  else if (has('--matrix')) ok = await matrix();
+  else ok = await acceptance(arg('target', '/v0/users/register'));
   process.exit(ok ? 0 : 1);
 })().catch((e) => { console.error('probe error:', e && e.stack || e); process.exit(2); });
