@@ -170,7 +170,15 @@ process.on('exit', cleanup);
     conversation_id: conv, model: 'deepseek-chat', messages: [{ role: 'user', content: 'hi ' + conv }],
   });
   const first = await chat('c1'); // round-robin starts at A (dead)
-  check('dead lane fails that request', first.status === 502, `got ${first.status}`);
+  // This used to assert 502. The mock used to answer 401 for a dead token, the
+  // bridge saw a generic upstream failure, and 502 was "correct" against a mock
+  // that lied. Production answers HTTP 200 with `code 40003`, and the bridge
+  // classifies that as TokenInvalid — which is its own documented contract
+  // ("401 = token dead (needs a new DEEPSEEK_TOKEN), 502 = anything else").
+  // Assert the MEANING, not the transport: a dead lane must never yield 200, and
+  // it must say the token is dead rather than blame the gateway.
+  check('dead lane does not serve the request', first.status !== 200, `got ${first.status}`);
+  check('dead lane reports a dead token, not a gateway fault', first.status === 401, `got ${first.status}`);
   const after = await req(API_PORT, 'GET', '/admin/lanes', { headers: { authorization: 'Bearer ' + API_KEY } });
   let aj = null; try { aj = JSON.parse(after.text); } catch {}
   const laneA = aj.lanes.find((l) => l.id === 'A');

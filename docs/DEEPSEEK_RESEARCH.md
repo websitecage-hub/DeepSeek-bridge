@@ -191,3 +191,44 @@ Global: 40002 MISSING_TOKEN · 40003 INVALID_TOKEN · **40006 REQUEST_DECRYPT_FA
 ttwyce/deepseek-reverse-notes (the definitive one) · mieburungdara/DeepseekReverseApi ·
 moyuer233/deepseek-chat-demo-android · RuriMeiko/whalegate · tangsong404/whale2api ·
 xtekky/deepseek4free · AmanCode22/deeperseeker · DataBase-Cooper/LX06_WebAdmin_Release
+
+## The token contract, and the trap in it — 2026-12-12
+
+DeepSeek has **no refresh endpoint**. The client bundle contains no call that
+renews `userToken`; the public wrappers that claim to "refresh" simply call
+`_login()` again with the stored email and password. `userToken` is a JWT with an
+`exp` claim, and when it dies you log in again. That is the whole lifecycle.
+
+The liveness probe is `GET /api/v0/users/current`, and it must be read carefully:
+
+```
+no Authorization header -> HTTP 200 {"code":40002,"msg":"Missing Token"}
+Bearer <anything bad>   -> HTTP 200 {"code":40003,"msg":"Authorization Failed"}
+a live token            -> HTTP 200 {"code":0, data.biz_data = {...user}}
+```
+
+**It never returns 401.** `/api/v0/chat/completion` behaves the same way, with
+`{"code":40003,"msg":"INVALID_TOKEN"}` and status 200. Any client that decides
+liveness from `res.ok` or from a 401 check will call a revoked token healthy and
+hand the caller a 200 assembled out of nothing. This is ChatGPT's
+`RefreshAccessTokenError`-served-as-200 all over again, on a second platform.
+
+`lib/dsauth.js` now exposes `TOKEN_CODE`, `classifyToken()` and
+`DeepSeekAuth.checkToken()`; `tools/probe-ds-token.js` demonstrates the contract
+against production; `test-ds-token.js` locks it (21 assertions).
+
+### The lesson that keeps repeating: our mock was teaching us the wrong thing
+
+`lib/mockds.js` answered **401** for a dead token. That is not what production
+does, and the consequence was not cosmetic — it made a client that trusts HTTP
+status look correct in the suite and be wrong in the field, and it made
+`test-auth.js` assert 502 for a dead lane when the bridge's own documented
+contract says 401. Two files were asserting against a fiction.
+
+Third instance of the same bug in this codebase, after the mock that accepted
+encrypted bodies anywhere (which hid the 40007 policy rule) and the mock that
+could not read an encrypted login at all (which hid the `B` prefix). The rule now:
+**if a mock cannot produce the failure the real server produces, the mock is
+testing nothing.** It answers 40002/40003 in the body with HTTP 200, it validates
+that a JWT has a future `exp`, and it rejects tokens that are neither a fixture
+nor a JWT.
