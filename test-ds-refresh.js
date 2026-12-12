@@ -24,7 +24,7 @@
 
 const { spawn } = require('child_process');
 const path = require('path');
-const { DeepSeekAuth } = require('./lib/dsauth');
+const { DeepSeekAuth, ENCRYPT_WHITELIST, GUEST_POW_WHITELIST, encryptable, needsGuestPow } = require('./lib/dsauth');
 
 const MOCK_PORT = 9561;
 const BASE = `http://127.0.0.1:${MOCK_PORT}/api/v0`;
@@ -72,28 +72,60 @@ function mk(token) {
   check('plaintext call reports code 0 (success)', plain.code === 0, `code=${plain.code}`);
   check('plaintext call yields NO token', !plain.token, JSON.stringify(plain.token));
 
-  console.log('\n2. encrypted refresh is a different call');
-  const enc = await auth.refreshEncrypted({ token: 'P1_live_token' });
-  check('encrypted call returns a token', !!enc.token, JSON.stringify(enc.token));
-  check('token is marked encrypted', enc.encrypted === true);
-  check('token differs from the old one', enc.token !== 'P1_live_token');
+  console.log('\n2. the encrypted-refresh call is refused CLIENT-SIDE, with the path named');
+  // This used to be asserted as working. It never worked against production:
+  // /users/refresh_token is not on the 12-endpoint encrypt whitelist, so the
+  // server answers 40007 REQUEST_DECRYPT_NOT_ALLOWED. It "passed" here only
+  // because this mock accepted an encrypted body on any path - a test that
+  // accepts everything tests nothing. The mock now enforces the whitelist, and
+  // the client refuses to build the request at all.
+  let encErr = null;
+  try { await auth.refreshEncrypted({ token: 'P1_live_token' }); } catch (e) { encErr = e; }
+  check('encrypted refresh throws instead of silently 40007-ing', !!encErr, encErr && encErr.name);
+  check('the error names the offending path', encErr && encErr.path === '/api/v0/users/refresh_token', encErr && encErr.path);
+  check('the error names the server code it prevents', encErr && encErr.code === 40007, `code=${encErr && encErr.code}`);
 
-  console.log('\n3. what the mock actually received');
+  console.log('\n3. the whitelist itself');
+  check('exactly 12 endpoints may be encrypted', ENCRYPT_WHITELIST.size === 12, `${ENCRYPT_WHITELIST.size}`);
+  check('/users/login IS whitelisted', encryptable('/users/login'));
+  check('/users/refresh_token is NOT whitelisted', !encryptable('/users/refresh_token'));
+  check('MFA create_verification_code is NOT whitelisted (documented exception)', !encryptable('/users/mfa/create_verification_code'));
+  check('MFA check_verification_code is NOT whitelisted', !encryptable('/users/mfa/check_verification_code'));
+  check('7 endpoints need GuestPoW', GUEST_POW_WHITELIST.size === 7, `${GUEST_POW_WHITELIST.size}`);
+  check('login does NOT need GuestPoW', !needsGuestPow('/users/login'));
+
+  console.log('\n4. the mock now enforces what production enforces');
+  // Hand-craft the request the client refuses to make, straight at the mock.
+  // A faithful mock must answer 40007 exactly as production does.
+  const faked = await fetch(`http://127.0.0.1:${MOCK_PORT}/api/v0/users/refresh_token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer P1_live_token', 'x-request-encryption-key': 'ZmFrZWtleQ==' },
+    body: 'not-json-not-really',
+  });
+  const fj = await faked.json();
+  check('encrypted body on a non-whitelisted path -> 40007', fj && fj.data && fj.data.biz_code === 40007,
+    `biz_code=${fj && fj.data && fj.data.biz_code} ${fj && fj.data && fj.data.biz_msg}`);
+
+  console.log('\n5. what the mock actually received');
   const st = await (await fetch(`http://127.0.0.1:${MOCK_PORT}/__state`)).json();
   const obs = st.refreshObservations;
+  const rej = st.whitelistRejections;
   check('strict mode active', st.strictRefresh === true);
-  check('two refreshes observed', obs.length === 2, `n=${obs.length}`);
-  const [o1, o2] = obs;
-  check('plaintext had no encryption key', o1 && o1.hasEncryptionKey === false);
-  check('plaintext body was JSON', o1 && o1.bodyIsJson === true, `${o1 && o1.bodyBytes} bytes`);
-  check('encrypted had an encryption key', o2 && o2.hasEncryptionKey === true,
-    `${o2 && o2.encryptionKeyLenB64} b64 chars (RSA-2048 ciphertext)`);
-  check('encrypted body was NOT JSON', o2 && o2.bodyIsJson === false, `${o2 && o2.bodyBytes} bytes`);
-  check('encrypted body is AES block-aligned', o2 && o2.bodyBytes % 16 === 0, `${o2 && o2.bodyBytes} bytes`);
+  check('exactly one refresh reached the endpoint', obs.length === 1, `n=${obs.length}`);
+  check('it was the plaintext one', obs[0] && obs[0].hasEncryptionKey === false);
+  check('and its body was JSON', obs[0] && obs[0].bodyIsJson === true, `${obs[0] && obs[0].bodyBytes} bytes`);
+  check('the encrypted attempt was refused BEFORE becoming a refresh', rej.length === 1, `n=${rej.length}`);
+  check('the refusal names the path', rej[0] && rej[0].path === '/api/v0/users/refresh_token', rej[0] && rej[0].path);
 
-  console.log('\n4. the new token is usable');
-  const cur = await auth.current({ token: enc.token });
-  check('/users/current accepts it', cur.code === 0, `code=${cur.code}`);
+  console.log('\n6. the practical consequence, stated plainly');
+  // Under strict mode (i.e. production behaviour) a plaintext refresh yields NO
+  // token. That dead end is the whole reason an encrypted refresh was attempted.
+  // The research settles it: refresh is not the re-mint path at all. /users/login
+  // is, and that one IS on the whitelist.
+  const good = await auth.refresh({ token: 'P1_live_token' });
+  check('plaintext refresh still yields no token', !good.token, JSON.stringify(good.token));
+  const cur = await auth.current({ token: 'P1_live_token' });
+  check('an existing token still validates via /users/current', cur.code === 0, `code=${cur.code}`);
 
   console.log('\n5. a revoked token still fails loudly');
   const cur2 = await auth.current({ token: 'P1_dead' });
