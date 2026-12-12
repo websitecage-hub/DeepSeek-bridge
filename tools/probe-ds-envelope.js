@@ -1,48 +1,48 @@
 #!/usr/bin/env node
 /**
- * probe-ds-envelope.js — does PRODUCTION accept our envelope, now that we are
- * sending it to a whitelisted endpoint?
+ * probe-ds-envelope.js — is the DeepSeek login envelope actually correct, and is
+ * the 202 that blocks it a property of the EXIT or of our request?
  *
- *   node tools/probe-ds-envelope.js
+ *   node tools/probe-ds-envelope.js              # direct (this host's exit)
+ *   node tools/probe-ds-envelope.js --pool 6     # through residential exits
+ *   node tools/probe-ds-envelope.js --proxy h:p  # through one exit
  *
- * The history of this file is the point of it.
+ * The history of this file is the reason to trust it.
  *
- * v1 encrypted a body for `/users/refresh_token` and got 40007
- * REQUEST_DECRYPT_NOT_ALLOWED. It read that as "our crypto is wrong", then as
- * "DeepSeek refuses decryption from a datacenter IP". Both were wrong. 40007
- * means the ENDPOINT is not on the 12-path encrypt whitelist, and nothing about
- * our crypto or our IP was ever examined.
+ * v1 encrypted a body for `/users/refresh_token` and got 40007, which it read as
+ * "our crypto is wrong", then as "DeepSeek refuses decryption from a datacenter
+ * IP". Both were wrong: 40007 means the ENDPOINT is not one of the 12 the server
+ * will decrypt, and the body was never examined.
  *
- * v2 tests the thing that was actually in question, on the endpoint that is
- * actually whitelisted:
+ * v2 sent the envelope where it belongs, `/users/login`, and got 202 with an
+ * empty body. That is the risk-verification gate: the request is held BEFORE the
+ * body is inspected, so it tells us nothing about our crypto either.
  *
- *   POST /api/v0/users/login  with a correctly-built envelope and an invalid
- *   credential.
+ * v3 (this one) resolves the only question left, by varying the one thing that
+ * has not been varied yet - the exit. The four outcomes are distinguishable:
  *
- * The three outcomes are all distinguishable, which is the whole design:
+ *   202 empty        -> risk gate; the exit is still the problem, crypto unexamined
+ *   40007            -> wrong endpoint (cannot happen here; login IS whitelisted)
+ *   40006            -> right endpoint, our ENVELOPE is wrong. Fix the crypto.
+ *   biz_code 2       -> the server DECRYPTED our body and judged the credential.
+ *                       THIS IS THE PASS. It is the only outcome that proves our
+ *                       reading of the envelope matches production, and no mock
+ *                       can establish it.
  *
- *   40007 -> still the wrong endpoint
- *   40006 -> right endpoint, our crypto is wrong (fix the envelope)
- *   biz_code 2 -> the server DECRYPTED our body and judged the credentials.
- *                 That is the pass. It means our reading of the envelope matches
- *                 production, which is something no mock can tell us.
- *
- * Credentials here are deliberately invalid, so nothing real is touched.
+ * The account is invalid by construction, so nothing real is touched.
  */
 'use strict';
 
 const { spawn } = require('child_process');
 const path = require('path');
-const { DeepSeekAuth, encryptLoginBody } = require('../lib/dsauth');
+const fs = require('fs');
+const { DeepSeekAuth } = require('../lib/dsauth');
 
 const REAL_BASE = process.env.DS_REAL_BASE || 'https://chat.deepseek.com/api/v0';
 const SIDECAR_PORT = Number(process.env.PROBE_SIDECAR_PORT || 9798);
 const SIDECAR_BIN = process.env.SIDECAR_BIN || path.join(__dirname, '..', 'sidecar', 'ds-sidecar-static');
-// A syntactically valid but nonexistent account. If the server decrypts and
-// rejects these, we learn exactly what we came for.
 const FAKE_EMAIL = process.env.DS_FAKE_EMAIL || 'envelope-probe@example.invalid';
 const FAKE_PASSWORD = 'not-a-real-password';
-
 // Shumei ids are 88 base64 chars; the login body wants "B" + that.
 const SHUMEI = 'A'.repeat(86) + '==';
 
@@ -57,10 +57,11 @@ function startSidecar() {
   });
 }
 
-function mk(withShumei) {
+function mk({ withShumei = true, upstream = null } = {}) {
   return new DeepSeekAuth({
     base: REAL_BASE,
     sidecar: { host: '127.0.0.1', port: SIDECAR_PORT, profile: 'chrome_android' },
+    upstream,
     deviceId: process.env.DEEPSEEK_DEVICE_ID || '3d8632e8-b835-4582-b605-00612ef747e1',
     shumeiId: withShumei ? SHUMEI : '',
     timezoneOffset: Number(process.env.DEEPSEEK_TZ_OFFSET || 19800),
@@ -70,69 +71,106 @@ function mk(withShumei) {
   });
 }
 
-function describe(status, json) {
+function describe(status, json, text) {
   const d = (json && json.data) || {};
   const globalCode = json && json.code;
   const biz = d.biz_code;
-  const empty = json == null || Object.keys(json).length === 0;
-  let verdict;
+  const empty = (json == null || Object.keys(json).length === 0) && !text;
+  let tag, verdict;
   if (status === 202 && empty) {
-    // THE ACTUAL GATE on /users/login. It is not a crypto answer and not a
-    // credential answer: the request is held for risk verification and the body
-    // is discarded. Nothing about our envelope is ever examined, which is why
-    // neither 40006 nor 40007 appears.
-    verdict = 'RISK VERIFICATION (202, empty body) - request held before inspection';
-  } else if (globalCode === 40007) verdict = 'WRONG ENDPOINT (not on the encrypt whitelist)';
-  else if (globalCode === 40006) verdict = 'RIGHT ENDPOINT, CRYPTO WRONG (decryption failed)';
-  else if (biz != null) verdict = `DECRYPTED AND JUDGED -> biz_code ${biz} (${d.biz_msg || ''})`;
-  else if (globalCode != null) verdict = `global code ${globalCode}`;
-  else verdict = 'unclassified';
-  return { status, globalCode, biz, msg: d.biz_msg || (json && json.msg) || '', verdict, empty };
+    tag = 'RISK-GATE';
+    verdict = '202 empty - held before the body is inspected';
+  } else if (globalCode === 40007) {
+    tag = 'WRONG-ENDPOINT';
+    verdict = '40007 not on the encrypt whitelist (should be impossible here)';
+  } else if (globalCode === 40006) {
+    tag = 'CRYPTO-WRONG';
+    verdict = '40006 REQUEST_DECRYPT_FAILED - the envelope is wrong';
+  } else if (biz != null) {
+    tag = biz === 2 ? 'PROVEN' : `BIZ-${biz}`;
+    verdict = `decrypted and judged: biz_code ${biz} (${d.biz_msg || ''})`;
+  } else if (globalCode != null) {
+    tag = `CODE-${globalCode}`;
+    verdict = `global code ${globalCode} ${d.biz_msg || (json && json.msg) || ''}`;
+  } else {
+    tag = 'OTHER';
+    verdict = `status=${status} ${String(text || '').slice(0, 60)}`;
+  }
+  return { status, globalCode, biz, tag, verdict };
+}
+
+async function attempt(label, upstream) {
+  try {
+    const r = await mk({ withShumei: true, upstream }).login({ email: FAKE_EMAIL, password: FAKE_PASSWORD });
+    return { label, ...describe(r.status, r.raw, r.text) };
+  } catch (e) {
+    return { label, tag: 'THREW', verdict: String(e.message || e).slice(0, 80) };
+  }
+}
+
+function parseProxy(s) {
+  const m = String(s || '').match(/^([^:]+):(\d+)$/);
+  return m ? { host: m[1], port: Number(m[2]) } : null;
 }
 
 (async () => {
+  const argv = process.argv.slice(2);
+  const arg = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : d; };
+
   if (!process.env.DS_SKIP_SIDECAR) await startSidecar();
-  console.log('\n=== DeepSeek envelope vs PRODUCTION, on the whitelisted endpoint ===');
-  console.log(`base=${REAL_BASE}  account=<invalid by construction>\n`);
 
-  console.log('1. legacy/plaintext login (os=android, no encryption)');
-  try {
-    const r = await mk(false).login({ email: FAKE_EMAIL, password: FAKE_PASSWORD });
-    const d = describe(r.status, r.raw);
-    console.log(`   ${d.verdict}`);
-    console.log(`   status=${r.status} raw=${JSON.stringify(r.raw).slice(0, 200)} text=${JSON.stringify(String(r.text || '').slice(0, 200))}`);
-  } catch (e) { console.log(`   THREW ${String(e.message).slice(0, 100)}`); }
+  const exits = [{ label: 'direct (this host)', upstream: null }];
+  const one = parseProxy(arg('proxy', null));
+  if (one) exits.push({ label: arg('proxy'), upstream: one });
+  if (argv.includes('--pool')) {
+    const n = Number(arg('pool', 6));
+    try {
+      const data = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'proxies.json'), 'utf8'));
+      for (const e of (data.entries || []).slice(0, n)) {
+        exits.push({ label: `${e.proxy} ${(e.isp || e.org || '?')}`.slice(0, 44), upstream: { host: e.host, port: e.port } });
+      }
+    } catch (err) { console.log(`(could not read the proxy pool: ${err.message})`); }
+  }
 
-  console.log('\n2. web/encrypted login (AES-128-CBC + RSA-OAEP-SHA256, device_id = "B"+shumei)');
-  try {
-    const r = await mk(true).login({ email: FAKE_EMAIL, password: FAKE_PASSWORD });
-    const d = describe(r.status, r.raw);
-    console.log(`   ${d.verdict}`);
-    console.log(`   status=${r.status} raw=${JSON.stringify(r.raw).slice(0, 200)} text=${JSON.stringify(String(r.text || '').slice(0, 200))}`);
-    console.log('');
-    if (d.status === 202 && d.empty) {
-      console.log('   => the LOGIN ENDPOINT is risk-gated from this exit. 202 with an empty body,');
-      console.log('      before the body is looked at - so this says nothing about our envelope and');
-      console.log('      nothing about the credentials. It is the same 202 documented for this');
-      console.log('      endpoint from datacenter egress, and it is why a human is needed: the');
-      console.log('      crypto is not the blocker, the exit is.');
-      console.log('      Re-run through a residential exit (DS_PROXY / --proxy) to prove the envelope.');
-    } else if (d.globalCode === 40007) {
-      console.log('   => still the wrong endpoint. Nothing about our crypto was examined.');
-    } else if (d.globalCode === 40006) {
-      console.log('   => the endpoint is right, the ENVELOPE is wrong. Fix the crypto before');
-      console.log('      deploying: AES-128-CBC, key||iv RSA-OAEP-SHA256, SPKI DER key, and the');
-      console.log('      ciphertext as the raw body with x-request-encryption-key.');
-    } else if (d.biz != null) {
-      console.log('   => PASS. Production decrypted our envelope far enough to evaluate the');
-      console.log(`      credentials and answered at the business layer (biz_code ${d.biz}). Our reading`);
-      console.log('      of the envelope matches production - something no mock could establish.');
+  console.log('\n=== DeepSeek login envelope: is 202 the EXIT or our request? ===');
+  console.log(`base=${REAL_BASE}  account=<invalid by construction>  exits=${exits.length}\n`);
+  const pad = (s, n) => String(s == null ? '-' : s).padEnd(n).slice(0, n);
+  console.log(pad('exit', 46) + pad('result', 16) + 'detail');
+  console.log('-'.repeat(112));
+
+  const rows = [];
+  for (const ex of exits) {
+    const r = await attempt(ex.label, ex.upstream);
+    rows.push(r);
+    console.log(pad(ex.label, 46) + pad(r.tag, 16) + r.verdict);
+  }
+
+  const proven = rows.filter((r) => r.tag === 'PROVEN');
+  const crypto = rows.filter((r) => r.tag === 'CRYPTO-WRONG');
+  const gated = rows.filter((r) => r.tag === 'RISK-GATE');
+
+  console.log('\nverdict');
+  if (proven.length) {
+    console.log('  ENVELOPE PROVEN against production.');
+    console.log(`  ${proven.length}/${rows.length} exits decrypted our body and answered at the business`);
+    console.log('  layer (biz_code 2 = bad credentials, which is exactly right for a fake');
+    console.log('  account). Our AES-128-CBC + RSA-OAEP-SHA256 envelope, the SPKI key and the');
+    console.log('  "B"-prefixed device_id are all accepted. No mock can establish this.');
+    if (gated.length) {
+      console.log(`  ${gated.length} exit(s) still 202-empty: the risk gate is per-EXIT, so the same`);
+      console.log('  binary works from a good exit and is held from a bad one.');
     }
-  } catch (e) { console.log(`   THREW ${String(e.message).slice(0, 100)}`); }
-
-  console.log('\nnote: an earlier version of this probe encrypted the body for');
-  console.log('/users/refresh_token and reported 40007 as a crypto or IP problem. It was');
-  console.log('neither - that path is simply not one of the 12 the server will decrypt.');
+  } else if (crypto.length) {
+    console.log('  The endpoint is right and the exit got through, but decryption FAILED (40006).');
+    console.log('  Our envelope is wrong somewhere: check AES-128-CBC PKCS7, the key||iv order,');
+    console.log('  the SPKI DER public key, and that the ciphertext is the raw body.');
+  } else if (gated.length === rows.length) {
+    console.log('  Every exit 202-empty, so this run cannot reach a verdict. Either none of these');
+    console.log('  exits is clean enough, or the gate is not purely the exit. Refresh the pool and');
+    console.log('  retry: --pool 10 after `node lib/proxypool.js refresh --residential-only`.');
+  } else {
+    console.log('  Inconclusive - see the rows above.');
+  }
 
   process.exit(0);
 })().catch((e) => { console.error('probe failed:', e && e.message); process.exit(1); })

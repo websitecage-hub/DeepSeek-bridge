@@ -27,15 +27,57 @@ whitelists, biz_code semantics and the "B" prefix rule are their findings.
 
 ## What is still blocked, and it is not the crypto
 
-From a datacenter exit, `POST /users/login` answers **202 with an empty body** — the
-request is held for risk verification *before the body is inspected*. Neither 40006 nor
-40007 appears, so this says nothing about our envelope. It is the same 202 already
-documented for this endpoint from datacenter egress.
+From a datacenter exit, `POST /users/login` answers **202 with an empty body**. Their
+read — "held for risk verification before the body is inspected" — was right about the
+effect and wrong about the cause. See the correction below: it is the AWS WAF, and it is
+one endpoint wide.
 
 So: the API lanes are open from a datacenter IP (measured), the **login** endpoint is
 not. To verify the envelope, re-run `bridge/tools/probe-ds-envelope.js` through a
 residential exit. Expect `biz_code 2` (bad credentials) — that is the pass, because it
 means the server decrypted our body and judged the credential.
+
+## CORRECTION — 2026-12-12: the 202 is the AWS WAF, and it is ONE endpoint
+
+Probing `/users/login` for a sixth time, the response headers were finally printed
+instead of just the status:
+
+```
+HTTP/2 202
+server: CloudFront
+content-length: 0
+x-amzn-waf-action: challenge        <-- the entire answer
+access-control-expose-headers: x-amzn-waf-action
+x-cache: Error from cloudfront
+```
+
+That is not DeepSeek's risk engine. That is AWS WAF refusing to let the request reach
+the origin, and it is why no application-level code (40006, 40007, 40300, `biz_code`)
+can ever appear: the body is never read, by design. Six exits — one datacenter and five
+residential, including two consumer ISPs in Indonesia — produced the same 202. **The
+gate is not the IP.**
+
+It is also **path-specific.** Same host, same moment, no credentials, no cookies:
+
+| path | result |
+|---|---|
+| `/api/v0/users/login` | **202 `x-amzn-waf-action: challenge`** |
+| `/api/v0/users/register` | 200 |
+| `/api/v0/users/refresh_token` | 200 — but serves the **SPA HTML**; no such API |
+| `/api/v0/users/create_guest_challenge` | 422 (app-level validation) |
+| `/api/v0/chat/create_pow_challenge` | 200 |
+
+**One endpoint is WAF-gated, and it is not one we need.** The chat PoW lane, the guest
+lane, and every chat session call are reachable from a datacenter box with no cookies.
+For the WAF-gated login there is a documented escape used by the public projects: keep
+one captured `aws-waf-token` cookie and share it across accounts, because the token is
+fingerprint-independent while the Shumei id is per-account. The client even carries an
+`AwsWafIntegration.getToken()` silent-refresh path, so the token is mintable without a
+visual captcha.
+
+This also retires a wrong conclusion of ours: `/users/refresh_token` is not "a path
+missing from the encrypt whitelist". It is not a path at all. `tools/probe-ds-envelope.js`
+was measuring a 404 served as HTML and calling it a policy refusal.
 
 ## Whitelists
 
@@ -44,17 +86,86 @@ check_sms_code, check_email_code, mobile_reset_password, email_reset_password,
 create_sms_verification_code, create_email_verification_code, rebind_mobile/finish,
 oauth/wechat/mobile_verification.
 
-GuestPoW (7, `X-DS-Guest-PoW-Response`, challenge from `users/create_guest_challenge`):
-users/register, users/register_by_mobile, users/login_by_mobile_sms,
-users/oauth/google/login, users/create_sms_verification_code,
-users/create_email_verification_code, users/mfa/create_verification_code.
-**login is NOT in this list.**
+GuestPoW — the 15-endpoint client list, read out of the bundle (`eN.chat`, built from
+`eR` with the `/api/v0/users/` prefix). `lib/dsauth.js` now carries this verbatim:
+
+```
+create_sms_verification_code   create_email_verification_code   login_by_mobile_sms
+login                          register_by_mobile               register
+check_sms_code                 check_email_code                 mobile_reset_password
+email_reset_password           rebind_mobile/finish
+rebind_mobile/verify_disabled_old_mobile
+oauth/wechat/mobile_verification   oauth/apple/mobile_verification
+miniprogram/mobile_verification            (+ mfa/create_verification_code)
+```
+
+The **server's** `target_path` whitelist is narrower than the client's. Measured
+(`probe-ds-guestpow.js --matrix`), 6 of 12 mint a challenge; the rest answer
+`biz_code 1 INVALID_TARGET_PATH` — including `login`, `check_email_code`,
+`check_sms_code` and both reset_password paths. And the difficulty is **per target**:
+
+| target_path | difficulty |
+|---|---|
+| `register`, `register_by_mobile` | 160000 |
+| `login_by_mobile_sms` | 80000 |
+| `oauth/apple/login`, `create_sms_verification_code`, `create_email_verification_code` | **20** |
+
+`difficulty` is an iteration **cap**, not a leading-zero count: the answer is the
+smallest n < difficulty with `hash(...) === challenge`, a full 32-byte match. A
+difficulty of 20 is a formality — those endpoints are effectively unprotected against
+someone who can compute 20 hashes.
 
 MFA exception: `mfa/create_verification_code` and `mfa/check_verification_code` are not
 on the encrypt whitelist and must be plaintext JSON.
 
 GuestPoW is Keccak-f[1600], rate 136, pad 0x06..0x80, **23 rounds starting at RC[1]** —
 not standard SHA3-256. (`bridge/lib/pow.js` already matches this.)
+
+## The guest PoW, settled — 2026-12-12
+
+The guest lane used the same hash all along; what was unknown was the message. It is
+**`${salt}_${expire_at}_${nonce}` — byte-identical to the chat prefix.** Determined by
+taking a live challenge, scanning four candidate templates across the full 160 000 nonce
+space, and finding that exactly one produced an answer.
+
+Then posted back to prove it, as a differential (a bare 200 means nothing here):
+
+```
+WITHOUT the header  ->  {"code":40300,"msg":"Missing Header"}
+WITH    the header  ->  422  body.region, body.payload, body.locale
+```
+
+The request moved *past* the PoW gate onto body validation. The header is honoured.
+
+The two lanes differ only in envelope, and the bundle is explicit about both
+(module `84212`):
+
+```js
+l = (e,t) => ['X-DS-Guest-PoW-Response', t(JSON.stringify({salt: e.salt, answer: e.answer}))]
+d = (e,t,n) => ['X-DS-PoW-Response', n(JSON.stringify({algorithm,challenge,salt,answer,signature,target_path}))]
+```
+
+Guest is **two keys**. Chat is six. `lib/dspow.js` implements both, with the live
+vectors locked in `test-ds-pow.js` (42 assertions, incl. a from-scratch BigInt port of
+the permutation that must agree with the wasm byte-for-byte).
+
+## The request envelope, confirmed from the source — 2026-12-12
+
+Our reconstruction of `x-request-encryption-key` was exact. The client's own function
+(`main.7fa3602dac.js`) is:
+
+```js
+key = random(16); iv = random(16)
+body = AES-CBC(key, iv, plaintext)
+c = new Uint8Array(32); c.set(key); c.set(iv, 16)
+encryptionKey = btoa(RSA-OAEP(spkiKey, SHA-256, c))
+// -> header x-request-encryption-key: encryptionKey
+```
+
+16-byte key, 16-byte iv, concatenated, RSA-OAEP-SHA256 over the 32 bytes, base64. Which
+is what `lib/dsauth.js` already does. The consumer we can see in the bundle is
+`/api/v0/telemetry`, which also sets `x-ds-compression: gzip`.
+
 
 ## biz_code
 

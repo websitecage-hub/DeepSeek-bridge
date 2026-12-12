@@ -24,7 +24,7 @@
 
 const { spawn } = require('child_process');
 const path = require('path');
-const { DeepSeekAuth, ENCRYPT_WHITELIST, GUEST_POW_WHITELIST, encryptable, needsGuestPow } = require('./lib/dsauth');
+const { DeepSeekAuth, ENCRYPT_WHITELIST, GUEST_POW_WHITELIST, GUEST_POW_TARGETS_ACCEPTED, encryptable, needsGuestPow, wafChallenged } = require('./lib/dsauth');
 
 const MOCK_PORT = 9561;
 const BASE = `http://127.0.0.1:${MOCK_PORT}/api/v0`;
@@ -91,8 +91,18 @@ function mk(token) {
   check('/users/refresh_token is NOT whitelisted', !encryptable('/users/refresh_token'));
   check('MFA create_verification_code is NOT whitelisted (documented exception)', !encryptable('/users/mfa/create_verification_code'));
   check('MFA check_verification_code is NOT whitelisted', !encryptable('/users/mfa/check_verification_code'));
-  check('7 endpoints need GuestPoW', GUEST_POW_WHITELIST.size === 7, `${GUEST_POW_WHITELIST.size}`);
-  check('login does NOT need GuestPoW', !needsGuestPow('/users/login'));
+  // The guest-PoW list is the client's own (`eN.chat` in main.7fa3602dac.js). Note
+  // the two questions it answers differently for `login`, which is exactly the
+  // distinction that used to be collapsed into one wrong claim:
+  //   does the CLIENT attach the header to login?          yes
+  //   will the SERVER mint a challenge for login?           no (INVALID_TARGET_PATH)
+  check('the guest-PoW list is the client list', GUEST_POW_WHITELIST.size === 16, `${GUEST_POW_WHITELIST.size}`);
+  check('register needs GuestPoW', needsGuestPow('/users/register'));
+  check('login IS in the client guest-PoW list', needsGuestPow('/users/login'));
+  check('...but the server will not mint a login challenge',
+    !GUEST_POW_TARGETS_ACCEPTED.has('/v0/users/login'));
+  check('login is the one WAF-challenged path', wafChallenged('/users/login'));
+  check('/users/register is NOT WAF-challenged', !wafChallenged('/users/register'));
 
   console.log('\n4. the mock now enforces what production enforces');
   // Hand-craft the request the client refuses to make, straight at the mock.
