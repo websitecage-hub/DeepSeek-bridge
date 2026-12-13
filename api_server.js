@@ -712,8 +712,17 @@ function noLane(res, anthropic = false) {
     code = 'token_revoked';
   }
   const message = `no DeepSeek lane available (${hint})`;
-  if (anthropic) return sendJson(res, 503, { type: 'error', error: { type: 'api_error', message, code } });
-  return sendJson(res, 503, { error: { message, type: code } });
+  // The STATUS has to follow the CAUSE, or the same condition answers two
+  // different things depending on which path noticed it first. mappedError()
+  // documents "401 = token dead, 502 = anything else"; this function used to
+  // break that by answering 503 for a dead token, so `/v1/chat/completions`
+  // returned 401 mid-request but 503 when the lane was already parked.
+  //
+  //   401 token_revoked  - retrying is pointless, a human has to install a token
+  //   503 no_lane        - nothing configured, or every lane is muted for now
+  const status = code === 'token_revoked' ? 401 : 503;
+  if (anthropic) return sendJson(res, status, { type: 'error', error: { type: 'api_error', message, code } });
+  return sendJson(res, status, { error: { message, type: code } });
 }
 function readBody(req) {
   return new Promise((resolve) => {

@@ -186,6 +186,20 @@ process.on('exit', cleanup);
   const second = await chat('c2');
   let sj = null; try { sj = JSON.parse(second.text); } catch {}
   check('next lane serves the retry', second.status === 200 && sj && sj.choices[0].message.content.length > 0, `got ${second.status}`);
+  // The SAME condition has to answer the SAME thing once every lane is dead.
+  // It used to be 401 mid-request (mappedError) but 503 once the lanes were all
+  // parked (noLane), so a client that retried on 5xx would retry forever against
+  // a token that only a human can replace.
+  await jpost(API_PORT, '/admin/token', { id: 'B', token: 'P1_dead' });
+  const allDead = await chat('c3');
+  let dj = null; try { dj = JSON.parse(allDead.text); } catch {}
+  check('all lanes dead answers the same 401 as a mid-request death',
+    allDead.status === first.status, `mid-request ${first.status} vs all-dead ${allDead.status}`);
+  check('  ...and still names token_revoked', dj && dj.error && dj.error.type === 'token_revoked',
+    dj && dj.error && dj.error.type);
+  // Put B back so the assertions below see the state they expect.
+  await jpost(API_PORT, '/admin/token', { id: 'B', token: 'P1_live' });
+
   const hz = await req(API_PORT, 'GET', '/healthz');
   let hzj = null; try { hzj = JSON.parse(hz.text); } catch {}
   check('/healthz reports lanes', hz.status === 200 && hzj.lanes && hzj.lanes.total === 2, `total=${hzj && hzj.lanes && hzj.lanes.total}`);
