@@ -97,11 +97,17 @@ for (const [name, v] of Object.entries(dspow.VECTORS)) {
     `${v.challenge.salt}_${v.challenge.target_path}_`,
   ];
   for (const p of wrong) {
+    // Scan the FULL nonce space, but hash with the wasm. The pure-JS BigInt port
+    // is ~5000x slower and made this file exceed a 200s timeout while still
+    // printing nothing -- a test that silently never finishes is worse than no
+    // test. The wasm/pure-JS agreement is asserted separately in section 6.
     let hit = null;
+    const t0 = Date.now();
     for (let n = 0; n < v.challenge.difficulty; n++) {
-      if (dspow.deepseekHashHex(p + n) === v.challenge.challenge) { hit = n; break; }
+      if (dspow.hashV1(p + n) === v.challenge.challenge) { hit = n; break; }
     }
-    check(`wrong prefix ${JSON.stringify(p)} finds nothing in ${v.challenge.difficulty} nonces`, hit === null, `found ${hit}`);
+    check(`wrong prefix ${JSON.stringify(p)} finds nothing in ${v.challenge.difficulty} nonces`,
+      hit === null, `found ${hit} (${Date.now() - t0}ms)`);
   }
 }
 
@@ -144,9 +150,23 @@ console.log('\nchallenge envelope');
   const v = dspow.VECTORS['guest/live-2026-12-12'];
   const guestEnv = { code: 0, msg: '', data: { biz_code: 0, biz_msg: '', biz_data: { guest_challenge: v.challenge } } };
   eq('guest envelope', dspow.challengeFrom(guestEnv, 'guest').challenge, v.challenge.challenge);
-  const chatEnv = { code: 0, msg: '', data: { biz_code: 0, biz_msg: '', biz_data: v.challenge } };
-  eq('chat envelope', dspow.challengeFrom(chatEnv, 'chat').challenge, v.challenge.challenge);
+  // The chat lane nests one level deeper than the guest lane, under its own key.
+  // This is the REAL shape; the test used to assert the flattening the mock had,
+  // which is why the mock's shape could never have caught the live bug.
+  //   guest: {"data":{"biz_data":{"guest_challenge":{...}}}}
+  //   chat : {"data":{"biz_data":{"challenge":       {...}}}}
+  const chatEnv = { code: 0, msg: '', data: { biz_code: 0, biz_msg: '', biz_data: { challenge: v.challenge } } };
+  eq('chat envelope (nested under biz_data.challenge)',
+    dspow.challengeFrom(chatEnv, 'chat').challenge, v.challenge.challenge);
   let threw = false;
+  try {
+    // An unnested biz_data is what the mock used to produce: the field named
+    // `challenge` is an OBJECT there, so a naive unwrap returns an object where
+    // a hex string is expected and Buffer.from blows up much later.
+    dspow.challengeFrom({ data: { biz_data: v.challenge } }, 'chat');
+  } catch { threw = true; }
+  check('an unnested chat biz_data is rejected instead of half-working', threw);
+  threw = false;
   try { dspow.challengeFrom({ data: {} }, 'chat'); } catch { threw = true; }
   check('a payload with no biz_data throws instead of returning undefined', threw);
   threw = false;

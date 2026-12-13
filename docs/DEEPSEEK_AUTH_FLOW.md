@@ -150,21 +150,44 @@ shape as the earlier record (installed 21:28Z, revoked 21:32Z: ~4 minutes) and
 the same shape as what the public projects complain about. **The request chain is
 not the problem; the risk engine's opinion of who is asking is.**
 
-Identity in play: Indian Android (`locale en_IN`, TZ +05:30, TECNO KE5 device id
-`3d8632e8-…`). Egress: US datacenter. That mismatch is the obvious candidate.
+### The region-mismatch theory is WRONG, and that matters
 
-### The next experiment, and it is free
+I assumed this host egresses from the US and that an Indian identity over a US
+datacenter was the trigger. Measured, it is not:
 
-Two hypotheses, both cheap to distinguish now that survival is measurable:
+```
+$ curl -s http://ip-api.com/json/?fields=country,regionName,isp,hosting
+{"country":"India","regionName":"Maharashtra","city":"Pune",
+ "isp":"Microsoft Corporation","org":"Microsoft Azure Cloud (centralindia)",
+ "hosting":true,"query":"13.71.3.106"}
+```
 
-1. **Region mismatch.** An Indian identity over US datacenter egress is exactly
-   the profile a risk engine revokes. Fix by matching them — either move the
-   identity to the egress region (`DEEPSEEK_LOCALE=en_US`, `DEEPSEEK_TZ_OFFSET=-300`,
-   a US device profile) or move the egress to the identity (an Indian residential
-   exit). The first is free and needs no proxy at all.
-2. **Egress class.** Any datacenter IP, in any region, gets revoked. Then the
-   answer is residential/mobile in the account's own country.
+So the token died with an **Indian identity over an Indian IP**, in the account's
+own region. The identity and the geography already matched. Whatever the risk
+engine objected to, it was not regional inconsistency.
 
-`tools/probe-token-survival.js --exercise` measures both: feed it a fresh token,
-run it once direct and once with `PROXY_LIST=<in-region exit>`, and compare the
-lifetimes. That is a number, not a guess.
+That leaves the hypothesis that actually has evidence behind it:
+
+**Egress class.** `hosting: true`, Azure, `centralindia`. Same ASN and same flag a
+bot detector sees on any cloud VM. The earlier "US datacenter" note in this repo
+described a *different* deployment (a Render box), not this one — and it also died
+in ~4 minutes, so both observations point at the same thing: it is the datacenter
+class, not the country.
+
+### What is still unknown, and the two experiments that settle it
+
+Now that survival is measurable, the question splits cleanly:
+
+1. **Is it the chat, or just time?** Feed a fresh token to
+   `probe-token-survival.js` with no activity and let it poll. If it dies on its
+   own, the token has a lifetime and our requests are irrelevant. If it survives
+   idle but dies within minutes of `probe-token-survival.js --exercise`, a real
+   chat is what trips it — which points at the *device/identity* being new to a
+   session the phone still holds, not at the IP.
+2. **Does a residential Indian exit change the lifetime?** Same fresh-token test
+   with `PROXY_LIST=<in>host:port:user:pass`. This is the only way to know whether
+   paying for a residential exit would buy anything, and it costs nothing to test
+   with a free trial or the free scraped pool.
+
+`probe-token-survival.js` reports a duration for each, so the answer stops being
+an anecdote.
