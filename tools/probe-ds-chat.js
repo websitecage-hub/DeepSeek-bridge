@@ -35,17 +35,23 @@ const has = (n) => argv.includes('--' + n);
 const CREDS = path.join(__dirname, '..', '.live-creds', 'deepseek.json');
 
 function loadCreds() {
-  let tok = arg('token') || process.env.DEEPSEEK_TOKEN;
-  let deviceId = arg('device-id', null);
-  let smidV2 = arg('smid', null);
-  if (!tok && fs.existsSync(CREDS)) {
-    const c = JSON.parse(fs.readFileSync(CREDS, 'utf8'));
-    tok = c.userToken; deviceId = deviceId || c.device_id; smidV2 = smidV2 || c.smidV2;
-  }
-  return { tok, deviceId, smidV2 };
+  const c = fs.existsSync(CREDS) ? JSON.parse(fs.readFileSync(CREDS, 'utf8')) : {};
+  return {
+    tok: arg('token') || process.env.DEEPSEEK_TOKEN || c.userToken,
+    deviceId: arg('device-id') || c.device_id || null,
+    smidV2: arg('smid') || c.smidV2 || null,
+    // The 89-char "B"+88 Shumei device id, which travels in the BODY of a
+    // completion. Sending the wrong one says "this device changed".
+    shumei: arg('shumei') || c.shumei_device_id || null,
+    acceptLanguage: c.acceptLanguage || null,
+    // The browser sends a full jar on every API call (smidV2, aws-waf-token,
+    // ds_session_id). Sending the body's shumei_device_id while omitting the
+    // matching smidV2 cookie is an inconsistency the browser never produces.
+    cookies: c.cookies || null,
+  };
 }
 
-const { tok: TOKEN, deviceId: DEVICE_ID, smidV2: SMID } = loadCreds();
+const { tok: TOKEN, deviceId: DEVICE_ID, smidV2: SMID, shumei: SHUMEI, acceptLanguage: ACCEPT_LANG, cookies: COOKIES } = loadCreds();
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const HOST = 'chat.deepseek.com';
 
@@ -56,11 +62,15 @@ function call(method, p, body, headers = {}) {
   return new Promise((resolve, reject) => {
     const base = {
       accept: '*/*', origin: 'https://chat.deepseek.com', referer: 'https://chat.deepseek.com/',
-      'user-agent': UA, 'accept-language': 'en-US,en;q=0.9',
+      'user-agent': UA,
+      // The captured string, verbatim. A plausible-looking but different one is
+      // a fingerprint tell, and the browser's is right there in the HAR.
+      'accept-language': ACCEPT_LANG || 'en-IN,en-US;q=0.9,en;q=0.8',
       authorization: 'Bearer ' + TOKEN,
     };
     if (DEVICE_ID) base['x-device-id'] = DEVICE_ID;
-    if (SMID) base.cookie = 'smidV2=' + SMID;
+    if (COOKIES) base.cookie = Object.entries(COOKIES).map(([k, v]) => `${k}=${v}`).join('; ');
+    else if (SMID) base.cookie = 'smidV2=' + SMID;
     if (data) { base['content-type'] = 'application/json'; base['content-length'] = data.length; }
     const r = https.request({ host: HOST, path: p, method, headers: Object.assign(base, headers) }, (s) => {
       const chunks = [];
@@ -84,7 +94,8 @@ async function sse(p, body, headers = {}) {
       'content-length': data.length,
     };
     if (DEVICE_ID) base['x-device-id'] = DEVICE_ID;
-    if (SMID) base.cookie = 'smidV2=' + SMID;
+    if (COOKIES) base.cookie = Object.entries(COOKIES).map(([k, v]) => `${k}=${v}`).join('; ');
+    else if (SMID) base.cookie = 'smidV2=' + SMID;
     const r = https.request({ host: HOST, path: p, method: 'POST', headers: Object.assign(base, headers) }, (s) => {
       let buf = '', text = '', events = [], done = false;
       s.on('data', (c) => {
@@ -173,7 +184,15 @@ async function sse(p, body, headers = {}) {
     chat_session_id: csId, parent_message_id: null, model_type: null,
     prompt, ref_file_ids: [],
     thinking_enabled: has('thinking'), search_enabled: has('search'),
+    action: null, preempt: false,
   };
+  // Required-shape identity field. Omit rather than send a malformed one.
+  if (SHUMEI) {
+    if (/^B[A-Za-z0-9+/]{86}==$/.test(SHUMEI)) body.shumei_device_id = SHUMEI;
+    else console.log(`   WARNING: shumei id is ${SHUMEI.length} chars and not "B"+88 base64; omitting it`);
+  } else {
+    console.log('   WARNING: no shumei_device_id available; omitting it');
+  }
   console.log(`4. chat         prompt=${JSON.stringify(prompt)}`);
   const r = await sse(target, body, { [hname]: hval });
 
