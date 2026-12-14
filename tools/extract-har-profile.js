@@ -15,9 +15,10 @@
  *   x-hif-leim / x-hif-dliq    the two identity tokens from the hif hosts
  *   accept-language            the real string, which is a fingerprint detail
  *
- * It deliberately does NOT copy `authorization` or cookie values. A HAR holds a
- * live credential; a profile file that also holds it becomes a loaded gun that
- * something will eventually fire by accident. The token stays in the HAR.
+ * It deliberately does NOT copy `authorization` or cookie values unless you pass
+ * `--with-token`. A HAR holds a live credential; a profile file that also holds
+ * it becomes a loaded gun that something will eventually fire by accident. The
+ * default is therefore the identity only, and the credential is opt-in.
  *
  * Where shumei_device_id comes from (this is the interesting part, and the HAR
  * spells it out):
@@ -41,6 +42,9 @@ if (!file || !fs.existsSync(file)) {
 }
 const outIdx = argv.indexOf('--out');
 const outPath = outIdx >= 0 ? argv[outIdx + 1] : null;
+// Opt in to the credential. Off by default on purpose: a profile file that also
+// holds the token becomes a loaded gun that something eventually fires.
+const withToken = argv.includes('--with-token');
 
 const har = JSON.parse(fs.readFileSync(file, 'utf8'));
 const entries = (har.log && har.log.entries) || [];
@@ -78,6 +82,14 @@ for (const e of entries.filter((x) => /portal101\.cn\/deviceprofile/.test(x.requ
   } catch {}
 }
 
+let accessToken = null;
+if (withToken) {
+  for (const e of entries) {
+    const a = hdrOf(e, 'authorization');
+    if (a && /^Bearer\s+\S/.test(a)) { accessToken = a.replace(/^Bearer\s+/i, ''); break; }
+  }
+}
+
 const profile = {
   _source: file,
   _capturedAt: (entries[0] || {}).startedDateTime || null,
@@ -112,6 +124,7 @@ const profile = {
     }
     return [...names];
   })(),
+  ...(withToken ? { userToken: accessToken } : {}),
   observed: {
     apiCalls: api.length,
     completions: comp.length,
@@ -131,6 +144,10 @@ if (profile.shumeiRawDeviceId && profile.shumeiDeviceId &&
   problems.push('shumei_device_id is not "B" + the deviceId Shumei returned');
 }
 if (!/^[0-9a-f-]{36}$/i.test(profile.deviceId || '')) problems.push('x-device-id is not a UUID');
+if (withToken) {
+  if (!accessToken) problems.push('--with-token was asked for but no authorization header was found');
+  else if (accessToken.length < 40) problems.push(`userToken looks short (${accessToken.length} chars)`);
+}
 
 const pretty = JSON.stringify(profile, null, 2);
 if (outPath) {
