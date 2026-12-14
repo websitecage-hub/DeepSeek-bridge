@@ -121,7 +121,12 @@ if (bSub) {
 }
 
 // ---- mode: --api -----------------------------------------------------------
-const api = entries.filter((e) => /\/api\//.test(e.request.url));
+// Both providers: DeepSeek uses /api/... , ChatGPT uses /backend-api/... and
+// /backend-anon/... . Filtering only on "/api/" silently reported zero calls on
+// a ChatGPT capture, which is exactly the kind of empty-but-green result this
+// file is supposed to prevent.
+const API_RE = /\/api\/|\/backend-api\/|\/backend-anon\//;
+const api = entries.filter((e) => API_RE.test(e.request.url));
 if (has('--api')) {
   console.log(`API calls in order (${api.length})\n`);
   console.log('  t+       status  method  path                                      ct');
