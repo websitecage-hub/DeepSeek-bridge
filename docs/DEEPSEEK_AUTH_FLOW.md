@@ -206,7 +206,7 @@ working session actually carries.
 {"chat_session_id":"4957b035-…","parent_message_id":2,"model_type":null,
  "prompt":"what you doing","ref_file_ids":[],"thinking_enabled":false,
  "search_enabled":true,"action":null,"preempt":false,
- "shumei_device_id":"BJK2+HcGo5lhqlh+x8rViEpnY/cVnrIbU7is4GHqYb3sjUWmL8KNd3NMKQITK0zUOBgwsmJKUHCipi+OydWab2g=="}
+ "shumei_device_id":"B<86 chars of base64>=="}   // 89 chars; value redacted
 ```
 
 `shumei_device_id` is **89 characters — `"B"` + 88 chars of base64 ending `==`**,

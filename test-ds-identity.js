@@ -35,8 +35,11 @@ const check = (n, ok, d = '') => {
 
 const stealth = require('./lib/stealth');
 
-// The real 89-char id, straight out of the HAR.
-const REAL_SHUMEI = 'BJK2+HcGo5lhqlh+x8rViEpnY/cVnrIbU7is4GHqYb3sjUWmL8KNd3NMKQITK0zUOBgwsmJKUHCipi+OydWab2g==';
+// A synthetic id with the real SHAPE. The account-specific value from the HAR is
+// deliberately not in here: this repo is public, and a device id is a per-account
+// identifier even when it is not a credential. The tests only ever needed the
+// shape -- 89 chars, "B" + 86 base64 + "==".
+const REAL_SHUMEI = 'B' + 'A'.repeat(86) + '==';
 // A real smidV2 cookie value — 63 chars, a DIFFERENT Shumei identifier.
 const SMIDV2_COOKIE = '20261201021759fa5a613fec82711200c9a7812042a00b00e1ad77dd18d3880';
 
