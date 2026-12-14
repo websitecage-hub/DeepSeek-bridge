@@ -191,3 +191,80 @@ Now that survival is measurable, the question splits cleanly:
 
 `probe-token-survival.js` reports a duration for each, so the answer stops being
 an anecdote.
+
+## What the real browser sends — decoded from a live HAR (2026-12-14)
+
+A 12 MB HAR with 373 entries, 84 of them API calls and 16 real completions. It
+settles the question I could not answer from the bundle: which identity fields a
+working session actually carries.
+
+### The bug this found
+
+`/api/v0/chat/completion` has a body field I did not know about:
+
+```json
+{"chat_session_id":"4957b035-…","parent_message_id":2,"model_type":null,
+ "prompt":"what you doing","ref_file_ids":[],"thinking_enabled":false,
+ "search_enabled":true,"action":null,"preempt":false,
+ "shumei_device_id":"BJK2+HcGo5lhqlh+x8rViEpnY/cVnrIbU7is4GHqYb3sjUWmL8KNd3NMKQITK0zUOBgwsmJKUHCipi+OydWab2g=="}
+```
+
+`shumei_device_id` is **89 characters — `"B"` + 88 chars of base64 ending `==`**,
+and it is a **body field, not a header**. Constant across all 16 completions.
+
+I had been putting the `smidV2` cookie value in that slot: 63 characters, a
+*different Shumei product*. My client does send `shumei_device_id` when
+configured — it was configured with the wrong string. A device id that does not
+match the session is worse than none, because it says the device changed, which
+is precisely the signal a risk engine revokes on. The account died 3 minutes
+after the first completion. That is now the leading explanation, and it is
+testable next time with a disposable account.
+
+### Where the value comes from
+
+The HAR contains the Shumei SDK call that produces it:
+
+```
+POST https://fp-it-acc.portal101.cn/deviceprofile/v4
+{"appId":"default","organization":"P9usCUBauxft8eAmUXaZ","ep":"…","data":"…"}
+
+-> {"code":1100,"detail":{"c":0,"deviceId":"JK2+HcGo5lhqlh+x8rViEpnY/…","t":0}}
+```
+
+So `shumei_device_id === "B" + detail.deviceId`. The organization id is
+DeepSeek's (`P9usCUBauxft8eAmUXaZ`). `ep` and `data` are the SDK's own encrypted
+payloads; the endpoint also rate-limits (the first call in the HAR answered
+`code 1901 QPS Rate Limit`, the retry succeeded).
+
+`lib/stealth.js` now validates the shape (`/^B[A-Za-z0-9+/]{86}==$/`) and
+`lib/dsclient.js` **omits** the field rather than send a malformed one, with a
+warning that names the real source.
+
+### The rest of the diff, header by header
+
+| header | browser | my client before | now |
+|---|---|---|---|
+| `x-client-version` | `2.10.2` | `2.10.0` | `2.10.2` |
+| `accept-language` | `en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7` | `en-IN,en;q=0.9` | byte-exact |
+| `x-device-id` | UUID, always | yes | yes |
+| `x-device-model` | present, empty | yes | yes |
+| `x-client-bundle-id` | `com.deepseek.chat` | yes | yes |
+| `x-hif-leim` / `x-hif-dliq` | `<b64>=.<suffix>` | yes | yes |
+| `shumei_device_id` (body) | 89 chars | 63-char cookie value | validated, else omitted |
+
+Everything else already matched. `tools/analyse-har.js` and
+`tools/extract-har-profile.js` make this a repeatable read; the profile it writes
+(`.live-creds/deepseek-browser.json`, 0600) deliberately holds **no token** — a
+profile file that also stores the credential is a loaded gun.
+
+### Two more facts worth having
+
+* **Cookies** on every API call: `smidV2`, `aws-waf-token`, `ds_session_id`,
+  `.thumbcache_…`. So the WAF token really is carried around per session, and
+  `ds_session_id` is sent back even though the JSON API never sets it.
+* **`GET /users/current` echoes the token it was given** as `biz_data.token`
+  (identical, not rotated) and answers with no `Set-Cookie`. Confirms there is no
+  refresh handshake: the token is a stable server-side artefact for the session.
+* The turn sequence is exactly: `chat_session/create` → `chat/create_pow_challenge`
+  → `chat/completion` (SSE) → optional `chat/status`. `create_pow_challenge` was
+  called 18 times for 16 completions, so the client also mints speculatively.
