@@ -47,6 +47,7 @@ const state = {
   turnstileExpected: new Map(),  // p -> expected token
   accessTokens: new Set(),
   chatRequests: [],
+  threading: [],                 // {conversation_id, parent_message_id} per conversation call
 };
 
 function send(res, code, obj, extraHeaders = {}) {
@@ -125,6 +126,17 @@ const server = http.createServer(async (req, res) => {
   if (path === '/backend-api/f/conversation/prepare') {
     const auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
     if (!state.accessTokens.has(auth)) return send(res, 401, { detail: 'Unauthorized' });
+
+    // Record the threading fields. This mock CANNOT reproduce production's
+    // behaviour here -- a request that references a stale conversation comes
+    // back as an EMPTY stream, and nothing in a stateless mock explains why. What
+    // it can do is make the INVARIANT observable: on a stateless surface, a
+    // request must not carry a conversation id or parent from a previous
+    // request. That is exactly what leaked, and it is checkable.
+    state.threading.push({
+      conversation_id: body.conversation_id == null ? null : String(body.conversation_id),
+      parent_message_id: body.parent_message_id == null ? null : String(body.parent_message_id),
+    });
     return send(res, 200, { conduit_token: 'conduit-' + crypto.randomBytes(6).toString('hex') });
   }
 
@@ -132,6 +144,7 @@ const server = http.createServer(async (req, res) => {
   if (path === '/backend-api/sentinel/chat-requirements') {
     const auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
     if (!state.accessTokens.has(auth)) return send(res, 401, { detail: 'Unauthorized' });
+
 
     const p = body.p;
     if (!p) return send(res, 400, { detail: 'p is required' });
@@ -166,6 +179,7 @@ const server = http.createServer(async (req, res) => {
       body,
     });
     if (!state.accessTokens.has(auth)) return send(res, 401, { detail: 'Unauthorized' });
+
 
     const chatToken = h['openai-sentinel-chat-requirements-token'];
     const issued = state.reqTokens.get(chatToken);
@@ -217,6 +231,7 @@ const server = http.createServer(async (req, res) => {
       mints: state.mints, rotated: state.rotated,
       chatRequests: state.chatRequests,
       pendingRequirements: state.reqTokens.size,
+      threading: state.threading,
     });
   }
 

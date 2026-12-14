@@ -59,6 +59,7 @@ function cleanup() {
 }
 
 const api = (p) => `http://127.0.0.1:${UNIFIED}${p}`;
+const chatgptStateUrl = () => `http://127.0.0.1:${MOCK_CGPT}/__state`;
 
 async function chat(model, stream = false) {
   const r = await fetch(api('/v1/chat/completions'), {
@@ -163,6 +164,40 @@ async function drainSse(r) {
     const dd = await drainSse(ds);
     check('deepseek stream terminated with [DONE]', dd.done);
     check('deepseek stream carried text', dd.acc.length > 0, JSON.stringify(dd.acc).slice(0, 60));
+
+    console.log('\n4b. the surface is STATELESS (a live-only bug lived here)');
+    // Two sequential turns must both answer. The relay once shared one
+    // ChatGptClient across requests, and the client remembers the conversation
+    // it just held so it can thread parent_message_id inside a chat. On turn 2
+    // that memory pointed at a conversation matching none of the messages sent,
+    // and production answers such a turn with an EMPTY stream. Hence the mock
+    // now refuses a dangling parent instead of cheerfully answering any.
+    const t1 = await chat('gpt-5', false);
+    const t1j = await t1.json();
+    const t1text = t1j.choices && t1j.choices[0] && t1j.choices[0].message && t1j.choices[0].message.content;
+    check('turn 1 answers', !!t1text && t1text.length > 0, JSON.stringify(t1text));
+    const t2 = await chat('gpt-5', false);
+    const t2j = await t2.json();
+    const t2text = t2j.choices && t2j.choices[0] && t2j.choices[0].message && t2j.choices[0].message.content;
+    check('turn 2 answers too (no leaked conversation state)', !!t2text && t2text.length > 0, JSON.stringify(t2text));
+
+    // The mock cannot reproduce production's empty stream for a stale thread --
+    // nothing in a stateless double explains it. What it CAN do is record the
+    // threading fields, so the invariant that leaked is directly assertable: on
+    // a stateless surface no request may carry a conversation or parent from an
+    // earlier request. Verified to fail when the per-request reset is removed.
+    const st = await (await fetch(chatgptStateUrl())).json();
+    const th = st.threading || [];
+    const leaked = th.filter((t) => t.conversation_id || (t.parent_message_id && t.parent_message_id !== 'client-created-root'));
+    // Guard against a vacuous pass: the two turns above must actually have been seen.
+    check('the mock saw both stateless turns', th.length >= 2, `saw ${th.length}`);
+    check('no request carried a conversation/parent from an earlier request',
+      leaked.length === 0, `leaked: ${JSON.stringify(leaked)}`);
+
+    const ts = await chat('gpt-5', true);
+    const td = await drainSse(ts);
+    check('a streamed turn assembles to the same text as a buffered one',
+      td.acc.length > 0 && td.acc === t2text, `stream=${JSON.stringify(td.acc)} buffered=${JSON.stringify(t2text)}`);
 
     console.log('\n5. one lane failing does not take the other down');
     // Kill nothing; instead assert the isolation property directly: the lanes
