@@ -60,7 +60,11 @@ function cookieJar(s) {
     const i = part.indexOf('=');
     if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
   }
-  return out;
+  // NextAuth splits cookies over ~4 KB into NAME.0 / NAME.1 and they must be
+  // rejoined with no separator; ChatGptAuth does that, and doing it here too
+  // keeps `status()` honest about what it is holding.
+  const { joinChunkedCookies } = require('../lib/cgpt_auth');
+  return joinChunkedCookies(out);
 }
 
 let cgpt = null;
@@ -70,7 +74,16 @@ function chatgptContext() {
   const { ChatGptAuth } = require('../lib/cgpt_auth');
   const { ChatGptClient } = require('../lib/cgpt_client');
   const auth = new ChatGptAuth({ base: CGPT_BASE, cookies: cookieJar(CGPT_COOKIE), userAgent: CGPT_UA });
-  cgpt = { auth, client: new ChatGptClient({ auth, base: CGPT_BASE, userAgent: CGPT_UA }) };
+  cgpt = {
+    auth,
+    client: new ChatGptClient({
+      auth, base: CGPT_BASE, userAgent: CGPT_UA,
+      // Identity from the capture. A mock cannot tell you these are missing.
+      accountId: process.env.CGPT_ACCOUNT_ID || null,
+      deviceId: process.env.CGPT_DEVICE_ID || null,
+      language: process.env.CGPT_LANGUAGE || 'en-US',
+    }),
+  };
   return cgpt;
 }
 
@@ -115,8 +128,20 @@ const LANES = {
     /** in-process: the client already takes {messages, model, onDelta}. */
     async chat({ messages, model, onDelta }) {
       const { client } = chatgptContext();
+      // /v1/chat/completions is STATELESS: the caller sends the whole history
+      // every time. The client, however, remembers the conversation it just held
+      // so it can thread `parent_message_id` within one chat. Left alone, that
+      // memory leaks across requests: the second call threads onto a conversation
+      // that no longer matches the messages it was sent, and the model answers
+      // with an empty stream. Measured live, not theorised -- the first turn
+      // worked and every turn after it came back empty.
+      client.conversationId = null;
+      client.parentMessageId = null;
       const r = await client.chat({ messages, model, onDelta });
-      return r.text;
+      // If the caller wanted deltas, say so, and the stream loop must NOT also
+      // emit the whole text at the end -- doing both repeats the answer. (Seen
+      // live: the same string arrived as a delta and again as a final chunk.)
+      return onDelta ? { streamed: true } : r.text;
     },
     status() {
       try {
@@ -218,14 +243,22 @@ async function handleChat(req, res) {
 
   chunk({ role: 'assistant', content: '' });
   try {
-    const out = await lane.chat({ messages, model, stream: true, res });
+    // For an in-process lane, stream the deltas as they arrive instead of
+    // buffering the turn and emitting one lump at the end. The previous version
+    // passed no onDelta at all, so a streaming caller saw an empty stream even
+    // when the model answered -- the text existed and was thrown away.
+    const out = await lane.chat({
+      messages, model, stream: true, res,
+      onDelta: (d) => { if (d) chunk({ content: d }); },
+    });
     if (out && out.passthrough) {
       // The upstream already emits OpenAI chunks; forward them untouched rather
       // than re-framing, which would risk doubling or dropping deltas.
       for await (const buf of out.passthrough.body) res.write(buf);
       return res.end();
     }
-    if (out) chunk({ content: out });
+    if (out && out.streamed) { /* deltas already sent */ }
+    else if (out) chunk({ content: out });
     send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
   } catch (e) {
     send({ error: { message: e.message, lane: lane.name } });
