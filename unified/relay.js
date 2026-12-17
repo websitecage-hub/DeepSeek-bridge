@@ -299,6 +299,37 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { object: 'list', data });
   }
 
+  // /diag/hif — is DeepSeek's anti-abuse poller reachable FROM THIS EGRESS?
+  //
+  // The hif header is necessary to stay out of the 40303 hCaptcha gate, and it
+  // is fetched from hif-leim.deepseek.com at turn time. If a host cannot reach
+  // that domain, every turn goes out without the header and is gated. That is a
+  // different fault from "the exit's IP is scored badly", and the two need
+  // different fixes, so this reports the poller's reachability directly.
+  // Fixed URLs only: this is a probe, not a proxy.
+  if (path === '/diag/hif') {
+    const out = {};
+    for (const [name, url] of [
+      ['leim', 'https://hif-leim.deepseek.com/query'],
+      ['dliq', 'https://hif-dliq.deepseek.com/query'],
+    ]) {
+      const t0 = Date.now();
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        const text = await r.text();
+        let hasValue = false;
+        try {
+          const j = JSON.parse(text);
+          hasValue = !!(j && j.data && Number(j.data.biz_code) === 0 && j.data.biz_data && j.data.biz_data.value);
+        } catch { /* not JSON — report it as-is */ }
+        out[name] = { status: r.status, ms: Date.now() - t0, hasValue, sample: text.slice(0, 120) };
+      } catch (e) {
+        out[name] = { error: String((e && e.message) || e).slice(0, 160), ms: Date.now() - t0 };
+      }
+    }
+    return json(res, 200, out);
+  }
+
   if (path === '/v1/chat/completions' && req.method === 'POST') return handleChat(req, res);
   return json(res, 404, { error: { message: 'not found' } });
 });

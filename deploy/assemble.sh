@@ -42,6 +42,18 @@ mkdir -p "$OUT/bridge" "$OUT/re_lab"
 #                        ran: the live DeepSeek token and the full ChatGPT
 #                        session cookie, 4.7 KB of it. A build context is a thing
 #                        that gets pushed to a registry.
+#   data/                RUNTIME STATE, and it is the same trap wearing a
+#                        different hat. `bridge/data/state.json` is gitignored,
+#                        so no review sees it, but the registry persists the
+#                        live account into it at runtime - token, device id and
+#                        the 89-char shumei id. Caught by the third guard below
+#                        holding a real shumei id after a live run. The image
+#                        recreates this file on boot; it must not ship.
+#   docs/ harness/ *.md  not inputs to the image (nothing at runtime reads them),
+#                        and the dossiers name the live account's UUIDs and hold
+#                        egress captures with browser-fingerprint cookies. The
+#                        deploy branch is public, so the smallest honest surface
+#                        is the one that ships.
 copy_tree() {
   src="$1"; dst="$2"
   tar -C "$src" -cf - \
@@ -50,10 +62,14 @@ copy_tree() {
     --exclude='./upstream' --exclude='./upstream/*' \
     --exclude='./.gocache' --exclude='./.gopath' \
     --exclude='*.log' \
+    --exclude='./docs' --exclude='./docs/*' \
+    --exclude='./harness' --exclude='./harness/*' \
+    --exclude='./HANDOFF.md' --exclude='./CHATGPT_PROTOCOL.md' \
     --exclude='./sidecar/ds-sidecar' --exclude='./sidecar/ds-sidecar-static' \
     --exclude='./deploy' --exclude='./deploy/*' \
     --exclude='./.live-creds' --exclude='./.live-creds/*' \
     --exclude='.live-creds' --exclude='.live-creds/*' \
+    --exclude='./data' --exclude='./data/*' \
     . | tar -C "$dst" -xf -
 }
 
@@ -75,6 +91,16 @@ fi
 if grep -rlE 'thk_live_|adm_[0-9a-f]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0' "$OUT" 2>/dev/null | head -5 | grep .; then
   echo "assemble.sh: REFUSING - a credential-looking string is in the context"; exit 4
 fi
+# The third guard exists because the first two both passed while a REAL shumei
+# device id sat in bridge/data/state.json: it is not a credential FILE name and
+# it matches none of the token patterns above. It is the identity that keeps the
+# account alive, which makes it the one value in here worth stealing.
+if grep -rlE '"shumeiId"[[:space:]]*:[[:space:]]*"B[A-Za-z0-9+/]{86}=="|(^|[^A-Za-z0-9+/])B[A-Za-z0-9+/]{86}==' "$OUT" 2>/dev/null | head -5 | grep .; then
+  echo "assemble.sh: REFUSING - a shumei device id is in the context"; exit 4
+fi
+# And prove the runtime-state file specifically did not ride along.
+[ -f "$OUT/bridge/data/state.json" ] && { echo "assemble.sh: REFUSING - bridge/data/state.json is in the context"; exit 4; }
+[ -d "$OUT/bridge/data" ] && { echo "assemble.sh: REFUSING - bridge/data/ is in the context"; exit 4; }
 
 printf 'context staged at %s\n' "$OUT"
 du -sh "$OUT" 2>/dev/null || true
