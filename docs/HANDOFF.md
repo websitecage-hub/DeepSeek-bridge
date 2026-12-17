@@ -84,21 +84,31 @@ Env knobs: `DEEPSEEK_SHUMEI_ID`, `DEEPSEEK_ACCEPT_LANGUAGE`,
 
 ---
 
-## The one open question
+## The open question — ANSWERED (2026-12-17)
 
-**Does a DeepSeek account survive now?** It is being measured, not guessed:
+**The account survives. 3 days and counting, same token, same datacenter IP.**
 
 ```
-node tools/probe-token-survival.js --interval 30 --max 1800
+captured   2026-12-14T10:27Z
++3 min     alive (previous accounts died here)
++3 days    code=0, and a live turn: "Reply with exactly: STILL-ALIVE" -> "STILL-ALIVE"
 ```
 
-Exit 3 = it died; print the duration. The previous account died ~3 minutes after
-its first chat. Compare: same token, correct identity, no bot-poking alongside.
+That is the whole result. The two earlier accounts died within ~3 minutes of their
+first chat; this one, with the corrected identity, is still answering three days
+later from the same Pune/Azure egress. So the killer was **not** the datacenter
+IP, the PoW, the WAF, or anything in the request chain — it was the identity:
 
-The historical pattern that matters: **identity and geography already matched**
-(this box is Pune/Azure, the browser identity is `en_IN`) and it still died. So if
-it dies again, the remaining suspect is the egress **class** (`hosting: true`),
-not the country.
+- `shumei_device_id` = `"B"` + 88 base64 (89 chars) in the **body**
+- the full 4-cookie jar (`smidV2` included, matching that device id)
+- `accept-language`, `x-client-version 2.10.2`, `x-device-id`, `x-hif-*`
+
+Sending a 63-char `smidV2` in the device-id slot said "this device changed", and
+the risk engine revoked on it. That was the entire bug.
+
+Corollary worth keeping: the earlier "US datacenter / Indian identity mismatch"
+theory was wrong — this box is Pune, identity `en_IN`, matched all along, and it
+still died. Match the *device*, not the geography.
 
 ---
 
