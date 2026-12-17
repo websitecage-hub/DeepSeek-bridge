@@ -268,3 +268,25 @@ profile file that also stores the credential is a loaded gun.
 * The turn sequence is exactly: `chat_session/create` → `chat/create_pow_challenge`
   → `chat/completion` (SSE) → optional `chat/status`. `create_pow_challenge` was
   called 18 times for 16 completions, so the client also mints speculatively.
+
+## RESULT — 2026-12-17: it was the identity
+
+The account captured on 2026-12-14 is **still alive three days later** and still
+answers (`"STILL-ALIVE"`), from the same Pune/Azure egress that killed the two
+previous accounts inside ~3 minutes.
+
+What changed between the accounts was nothing but identity:
+
+| | dead accounts | surviving account |
+|---|---|---|
+| `shumei_device_id` (body) | 63-char `smidV2` cookie value | `"B"` + 88 base64, 89 chars |
+| cookie jar | `smidV2` only | all four (`smidV2`, `aws-waf-token`, `ds_session_id`, `.thumbcache_…`) |
+| `accept-language` | generated (`en-IN,en-GB;q=0.9,…`) | verbatim (`en-IN,en-US;q=0.9,en;q=0.8`) |
+| `x-client-version` | `2.10.0` | `2.10.2` |
+
+So the risk engine was never objecting to the datacenter IP, the PoW, or the WAF.
+It was objecting to a client whose body device id disagreed with its own cookies —
+"this device changed". Geography was a red herring: the egress was India and the
+identity was `en_IN` on every attempt, including the ones that died.
+
+Match the device, not the geography.
