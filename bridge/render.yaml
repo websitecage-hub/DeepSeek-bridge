@@ -1,0 +1,64 @@
+services:
+  - type: web
+    name: deepseek-web-bridge
+    runtime: docker
+    plan: free
+    region: singapore            # closest to the account's region (Asia)
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: SIDECAR_PROFILE
+        value: chrome_android
+      - key: DEEPSEEK_TOKEN
+        sync: false              # paste the live userToken
+      - key: DEEPSEEK_DEVICE_ID
+        sync: false              # the x-device-id UUID from the capture
+      - key: DEEPSEEK_COOKIES
+        sync: false              # optional: aws-waf-token / ds_session_id / cf_clearance (k=v; k=v)
+      - key: DEEPSEEK_LOCALE
+        value: en_IN             # match the account's x-client-locale
+      - key: DEEPSEEK_TZ_OFFSET
+        value: "19800"           # +5:30, matches the captured device
+      # --- egress -----------------------------------------------------------------
+      # Direct. Measured, not assumed: both targets confine their bot-management
+      # challenge (Cloudflare / AWS WAF) to DOCUMENT navigation, so every JSON API
+      # lane stays open from a datacenter IP. Driving the API direct, we measured
+      # 100% of gates answered in 100% of rounds at p50 135 ms. The same probe over
+      # free residential exits answered 65-85% of rounds at p50 2.1-7.7 s.
+      # A free proxy pool is a liability here, so it is OFF unless asked for.
+      - key: DS_EGRESS
+        value: direct             # direct | hybrid | proxy
+      - key: DS_NO_PROXY
+        value: "1"
+      # Opt in only if you have a residential exit you trust. An explicit DS_PROXY
+      # always wins over the pool.
+      - key: DS_PROXY
+        sync: false              # host:port, e.g. 1.2.3.4:8080
+      # The pool stays available but idle; these only matter if DS_EGRESS flips.
+      - key: DS_PROXY_COUNTRY
+        value: "in"              # match the account's region, never "any"
+      - key: PROXY_REFRESH_MIN
+        value: "20"
+      - key: PROXY_SCRAPE_LIMIT
+        value: "120"
+      - key: PROXY_SCRAPE_CONCURRENCY
+        value: "8"
+      - key: PROXY_VERIFY_CONCURRENCY
+        value: "6"
+      - key: PROXY_FARM_TOP
+        value: "8"
+      # --- durable identity: registry rehydrates across Render restarts ---
+      # Set both to use a private Gist (tokenstore auto-detects gist when set);
+      # leave blank to keep the local file (fine for a single always-warm box).
+      - key: GIST_ID
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false              # gist scope
+      - key: GIST_FILE
+        value: ds_state.json
+      # --- autonomous re-login: refresh a dead token from stored credentials ---
+      - key: DSAUTH_AUTO
+        value: "0"                # never touch the account's password login
+      - key: API_KEY
+        sync: false              # optional bearer for the public endpoint
