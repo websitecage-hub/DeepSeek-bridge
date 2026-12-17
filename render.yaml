@@ -1,0 +1,66 @@
+# render.yaml — the UNIFIED service: both accounts behind one OpenAI surface.
+#
+# This branch exists because Render builds one service from one repository, and
+# the unified stack needs both checkouts at one root: bridge/ owns the DeepSeek
+# lane and the Go uTLS sidecar source, re_lab/ owns the ChatGPT lane and the
+# relay. deploy/assemble.sh builds this tree; a committed assembly is what lets
+# Render clone it directly.
+#
+#   POST /v1/chat/completions   routes by model name
+#   GET  /health                per-lane status (a dead lane is visible here)
+#
+# NOT a blueprint dependency: the live service is created through the API so the
+# secrets can be installed without a redeploy. This file is the declarative
+# record of the same settings.
+services:
+  - type: web
+    name: unified-relay
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: render
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      # --- ChatGPT lane -------------------------------------------------------
+      - key: CGPT_SESSION_COOKIE
+        sync: false            # the joined __Secure-next-auth.session-token jar
+      - key: CGPT_ACCOUNT_ID
+        sync: false
+      - key: CGPT_DEVICE_ID
+        sync: false
+      - key: CGPT_LANGUAGE
+        value: en-US
+      # --- DeepSeek lane ------------------------------------------------------
+      - key: DEEPSEEK_TOKEN
+        sync: false
+      - key: DEEPSEEK_SHUMEI_ID
+        sync: false            # 89 chars, "B" + 88 base64. NEVER the smidV2 cookie
+      - key: DEEPSEEK_DEVICE_ID
+        sync: false
+      - key: DEEPSEEK_ACCEPT_LANGUAGE
+        value: en-IN,en-US;q=0.9,en;q=0.8
+      - key: DEEPSEEK_LOCALE
+        value: en_IN
+      - key: DEEPSEEK_TZ_OFFSET
+        value: "19800"
+      - key: DEEPSEEK_COOKIES
+        sync: false            # "k=v; k=v" jar
+      # --- egress -------------------------------------------------------------
+      # Direct. Both targets confine their bot-management challenge to document
+      # navigation, so the JSON API lanes stay open from a datacenter IP.
+      # Measured: 100% of gates answered at p50 135 ms direct, vs 65-85% of
+      # rounds at p50 2.1-7.7 s over free residential exits. The pool is a
+      # liability here, so it is OFF.
+      - key: DS_EGRESS
+        value: direct
+      - key: DS_NO_PROXY
+        value: "1"
+      - key: PROXY_FARM
+        value: "0"
+      # --- control plane ------------------------------------------------------
+      - key: ADMIN_KEY
+        sync: false            # enables /admin/* to swap a token without redeploy
+      - key: DSAUTH_AUTO
+        value: "0"             # never touch the account's password login

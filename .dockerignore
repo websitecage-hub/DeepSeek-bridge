@@ -1,0 +1,15 @@
+# Keep the pushed build context small and credential-clean.
+# assemble.sh already excludes these from the staged tree; this repeats the
+# exclusions at the Docker level so a hand-run `docker build .` cannot pull in
+# runtime state either.
+.git
+.gitignore
+**/node_modules
+**/*.log
+**/.live-creds
+**/.live-creds/**
+bridge/data
+bridge/sidecar/ds-sidecar
+bridge/sidecar/ds-sidecar-static
+re_lab/upstream
+re_lab/deploy/context
