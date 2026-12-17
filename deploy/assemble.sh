@@ -36,6 +36,12 @@ mkdir -p "$OUT/bridge" "$OUT/re_lab"
 #                        source, not the thing that copies it - and this file
 #                        contains credential-shaped patterns (the guard below),
 #                        so copying it would trip the very guard it implements.
+#   .live-creds*         REAL CREDENTIALS. gitignored, so no review would ever
+#                        notice them, and this script copies the WORKING TREE,
+#                        not the git index. Staged seven files the first time it
+#                        ran: the live DeepSeek token and the full ChatGPT
+#                        session cookie, 4.7 KB of it. A build context is a thing
+#                        that gets pushed to a registry.
 copy_tree() {
   src="$1"; dst="$2"
   tar -C "$src" -cf - \
@@ -46,6 +52,8 @@ copy_tree() {
     --exclude='*.log' \
     --exclude='./sidecar/ds-sidecar' --exclude='./sidecar/ds-sidecar-static' \
     --exclude='./deploy' --exclude='./deploy/*' \
+    --exclude='./.live-creds' --exclude='./.live-creds/*' \
+    --exclude='.live-creds' --exclude='.live-creds/*' \
     . | tar -C "$dst" -xf -
 }
 
@@ -58,7 +66,13 @@ copy_tree "$RE_LAB" "$OUT/re_lab"
 [ -f "$OUT/re_lab/unified/start.sh" ] || { echo "assemble.sh: unified/start.sh missing"; exit 3; }
 
 # A credential must never ride along in a build context.
-if grep -rlE 'thk_live_|adm_[0-9a-f]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----' "$OUT" 2>/dev/null | head -5 | grep .; then
+# Two checks, because they catch different failures: the first is the credential
+# FILES (a real token lives in one of those), the second is credential-shaped
+# STRINGS anywhere at all (a token pasted into a doc or a comment).
+if find "$OUT" -name '.live-creds*' -o -name 'cookie.txt' -o -name '*-session.txt' | head -5 | grep .; then
+  echo "assemble.sh: REFUSING - a credential file is in the context"; exit 4
+fi
+if grep -rlE 'thk_live_|adm_[0-9a-f]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0' "$OUT" 2>/dev/null | head -5 | grep .; then
   echo "assemble.sh: REFUSING - a credential-looking string is in the context"; exit 4
 fi
 
