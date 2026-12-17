@@ -137,7 +137,17 @@ class HifManager {
         got = true;
       } catch (e) {
         // dliq is frequently unreachable; that is expected and not an error.
-        if (url === LEIM_URL) this.lastError = String((e && e.message) || e).slice(0, 120);
+        // leim is NOT: without it every completion goes out with no anti-abuse
+        // header and lands in the 40303 hCaptcha gate, which reads exactly like
+        // "the exit IP is bad". Log it once per backoff window so the two
+        // faults can be told apart from the service log.
+        if (url === LEIM_URL) {
+          this.lastError = String((e && e.message) || e).slice(0, 120);
+          if (!this._loggedLeimError) {
+            this._loggedLeimError = true;
+            console.error(`[hif] leim poller unreachable: ${this.lastError}`);
+          }
+        }
       }
     }
     if (got) {
