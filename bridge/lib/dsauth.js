@@ -27,6 +27,7 @@
 const crypto = require('crypto');
 const { request } = require('./dshttp');
 const stealth = require('./stealth');
+const waf = require('./waf');
 
 // The web client encrypts every /api/v0/users/* body: AES-128-CBC with a random
 // key+IV, and the key+IV wrapped with RSA-OAEP-SHA256 under this production key.
@@ -497,11 +498,28 @@ class DeepSeekAuth {
         ...extra,
       };
       const { body, key } = encryptLoginBody(plain);
-      const res = await this._post(this.paths.login, null, {
+      const send = (extraHeaders = {}) => this._post(this.paths.login, null, {
         hif,
         rawBody: body,
-        extraHeaders: { 'x-request-encryption-key': key },
+        extraHeaders: { 'x-request-encryption-key': key, ...waf.NAV_HEADERS, ...extraHeaders },
       });
+      let res = await send();
+      // The login endpoint is the one path behind AWS WAF Bot Control. It
+      // answers 202 + a challenge page (window.gokuProps + challenge.js) unless
+      // a fresh aws-waf-token rides along. A captured token expires, so without
+      // solving it here password login - and therefore automatic token re-mint -
+      // is impossible. Solve, merge the minted cookie, retry once.
+      if (waf.isChallenge(res)) {
+        try {
+          const solved = await waf.solveFromResponse(res, this.base + this.paths.login);
+          if (solved && solved.cookies && Object.keys(solved.cookies).length) {
+            this.cookies = { ...(this.cookies || {}), ...solved.cookies };
+            res = await send();
+          }
+        } catch (e) {
+          // Fall through: return the challenge as-is so the caller sees the mode.
+        }
+      }
       const out = classifyAuth(res);
       out.deviceId = deviceId;
       out.encrypted = true;

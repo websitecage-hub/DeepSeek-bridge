@@ -162,10 +162,33 @@ async function reloginLane(acct) {
         timezoneOffset: acct.timezoneOffset, cookies: acct.cookies,
         locale: acct.locale || DS_LOCALE,
       });
+      const trustedCred = process.env.DS_TRUSTED_CREDENTIAL_ID || '';
       const r = await auth.loginAndDecide({
         email: creds.email, password: creds.password, deviceId: acct.deviceId,
         hif: hifFor(acct).headers(),
+        ...(trustedCred ? { extra: { credential_id: trustedCred } } : {}),
       });
+      // Trusted-device path: biz_code 13 means the account wants a signature,
+      // not an emailed code. Sign the challenge with our P-256 key and get a
+      // token back with no captcha and no email. This is what makes re-login
+      // headless forever after one bootstrap.
+      if (!r.token && r.signatureRequired && trustedCred && process.env.DS_TRUSTED_KEY_B64) {
+        try {
+          const bd = (r.raw && r.raw.data && r.raw.data.biz_data) || {};
+          const sid = bd.mfa_session_id;
+          const challenge = bd.mfa_challenge;
+          if (sid && challenge) {
+            const msg = `${challenge}\n${sid}\n${trustedCred}\nverify`;
+            const key = crypto.createPrivateKey(Buffer.from(process.env.DS_TRUSTED_KEY_B64, 'base64'));
+            const sig = crypto.sign('sha256', Buffer.from(msg, 'utf8'), { key, dsaEncoding: 'ieee-p1363' }).toString('base64');
+            const res = await auth._post('/users/mfa/verify_signature', { mfa_session_id: sid, mfa_signature: sig }, {});
+            const tok = res.json && res.json.data && res.json.data.biz_data && res.json.data.biz_data.user && res.json.data.biz_data.user.token;
+            if (tok) { r.token = tok; r.mode = 'signature'; }
+          }
+        } catch (e) {
+          console.error('[auth] trusted-device sign failed: ' + String((e && e.message) || e).slice(0, 120));
+        }
+      }
       if (r.token) {
         acct.token = r.token;
         if (r.cookies && Object.keys(r.cookies).length) acct.cookies = { ...acct.cookies, ...r.cookies };
