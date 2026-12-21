@@ -35,6 +35,15 @@
 
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+// The minimal chat UI at /app. Read once at boot; the image ships it next to
+// this file.
+const APP_HTML = (() => {
+  try { return fs.readFileSync(path.join(__dirname, 'app.html'), 'utf8'); }
+  catch { return '<!doctype html><meta charset=utf-8><h1>Unified Relay</h1><p>/app is unavailable (app.html missing)</p>'; }
+})();
 
 const PORT = Number(process.env.PORT || 8090);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -276,6 +285,12 @@ function safeDetail(e) {
 
 const server = http.createServer(async (req, res) => {
   const path = req.url.split('?')[0].replace(/\/$/, '') || '/';
+
+  // The minimal chat UI.
+  if (path === '/' || path === '/app') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
+    return res.end(APP_HTML);
+  }
 
   if (path === '/health') {
     const lanes = {};
