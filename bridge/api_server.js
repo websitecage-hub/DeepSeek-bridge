@@ -157,7 +157,11 @@ async function reloginLane(acct) {
     try {
       const auth = new DeepSeekAuth({
         base: DS_BASE, sidecar: SIDECAR, upstream: upstreamFor(acct),
-        deviceId: acct.deviceId,
+        // The trusted device is bound to the UUID that registered it, which is
+        // not necessarily the UUID the chat lane uses. Keep them separate:
+        // changing the chat lane's x-device-id is itself a device change and
+        // raises the account's risk score.
+        deviceId: process.env.DS_TRUSTED_DEVICE_ID || acct.deviceId,
         shumeiId: acct.shumeiId || process.env.DEEPSEEK_SHUMEI_ID || '',
         timezoneOffset: acct.timezoneOffset, cookies: acct.cookies,
         locale: acct.locale || DS_LOCALE,
