@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Unified Relay</title>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#11151d; --panel2:#161b26; --line:#232a38; --txt:#e6e9ef;
+    --dim:#8b94a7; --accent:#4f8cff; --ok:#34d399; --bad:#f87171; --warn:#fbbf24;
+    --user:#1d2738; --asst:#141a24;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+  header h1{font-size:14px;margin:0;font-weight:600;letter-spacing:.3px}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--dim);box-shadow:0 0 0 3px rgba(255,255,255,.04)}
+  .dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)} .dot.warn{background:var(--warn)}
+  header .sp{flex:1}
+  select,button{font:inherit;color:var(--txt);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+  button{cursor:pointer}
+  button:hover{border-color:#33405a}
+  button:disabled{opacity:.45;cursor:default}
+  .wrap{display:grid;grid-template-columns:1fr 340px;height:calc(100% - 45px)}
+  .chat{display:flex;flex-direction:column;min-width:0}
+  .msgs{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+  .msg{max-width:min(760px,92%);padding:10px 13px;border-radius:12px;white-space:pre-wrap;word-break:break-word;border:1px solid var(--line)}
+  .msg.user{align-self:flex-end;background:var(--user);border-bottom-right-radius:4px}
+  .msg.asst{align-self:flex-start;background:var(--asst);border-bottom-left-radius:4px}
+  .msg.err{align-self:flex-start;background:#2a1616;border-color:#5b2a2a;color:#ffd7d7}
+  .meta{font-size:11px;color:var(--dim);margin-top:4px}
+  .composer{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line);background:var(--panel)}
+  .composer textarea{flex:1;resize:none;height:42px;max-height:140px;padding:10px 12px;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:10px;font:inherit;outline:none}
+  .composer textarea:focus{border-color:var(--accent)}
+  aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:12px}
+  aside h2{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);margin:14px 0 8px}
+  .card{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+  .row{display:flex;justify-content:space-between;gap:10px;padding:2px 0}
+  .row span:first-child{color:var(--dim)}
+  .row span:last-child{text-align:right;word-break:break-word}
+  .pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600}
+  .pill.ok{background:rgba(52,211,153,.15);color:var(--ok)}
+  .pill.bad{background:rgba(248,113,113,.15);color:var(--bad)}
+  .pill.warn{background:rgba(251,191,36,.15);color:var(--warn)}
+  pre{background:#0a0d13;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:11px;overflow:auto;max-height:220px;margin:0}
+  .muted{color:var(--dim);font-size:12px}
+  @media (max-width:820px){
+    .wrap{grid-template-columns:1fr;grid-template-rows:1fr auto}
+    aside{border-left:0;border-top:1px solid var(--line);max-height:42vh}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="dot" id="dot"></div>
+  <h1>Unified Relay</h1>
+  <span class="muted" id="hdrSub">connecting…</span>
+  <span class="sp"></span>
+  <select id="model" title="model"></select>
+  <button id="clear" title="clear chat">Clear</button>
+</header>
+
+<div class="wrap">
+  <div class="chat">
+    <div class="msgs" id="msgs"></div>
+    <div class="composer">
+      <textarea id="input" placeholder="Message…  (Enter to send, Shift+Enter newline)"></textarea>
+      <button id="send">Send</button>
+    </div>
+  </div>
+
+  <aside>
+    <h2>Live status</h2>
+    <div class="card" id="overall"></div>
+    <div class="card" id="laneDeepseek"></div>
+    <div class="card" id="laneChatgpt"></div>
+    <h2>Raw /health</h2>
+    <pre id="raw">…</pre>
+    <div class="muted" id="stamp" style="margin-top:6px"></div>
+  </aside>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const msgsEl = $('msgs'), input = $('input'), sendBtn = $('send'), modelSel = $('model');
+  const state = { messages: [], busy: false };
+
+  const esc = (s) => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+  function addMsg(role, content, meta) {
+    const d = document.createElement('div');
+    d.className = 'msg ' + role;
+    d.innerHTML = esc(content) + (meta ? `<div class="meta">${esc(meta)}</div>` : '');
+    msgsEl.appendChild(d);
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+    return d;
+  }
+
+  async function loadModels() {
+    try {
+      const r = await fetch('/v1/models');
+      const j = await r.json();
+      modelSel.innerHTML = '';
+      const ids = (j.data || []).map(m => m.id);
+      const prefer = ['deepseek-chat', 'deepseek-reasoner'];
+      const sorted = [...new Set([...prefer.filter(p => ids.includes(p)), ...ids])];
+      for (const id of sorted) {
+        const o = document.createElement('option');
+        o.value = id; o.textContent = id;
+        modelSel.appendChild(o);
+      }
+      if (ids.includes('deepseek-chat')) modelSel.value = 'deepseek-chat';
+    } catch { modelSel.innerHTML = '<option>deepseek-chat</option>'; }
+  }
+
+  function renderStatus(h) {
+    const dot = $('dot'), sub = $('hdrSub');
+    const lanes = h.lanes || {};
+    const okLanes = (h.usable || []);
+    dot.className = 'dot ' + (okLanes.length ? 'ok' : 'bad');
+    sub.textContent = okLanes.length ? `up ${h.uptimeS ?? '?'}s · ${okLanes.join(' + ')}` : 'down';
+
+    $('overall').innerHTML = `
+      <div class="row"><span>service</span><span><span class="pill ${h.ok ? 'ok' : 'bad'}">${h.ok ? 'OK' : 'DOWN'}</span></span></div>
+      <div class="row"><span>usable lanes</span><span>${okLanes.length ? okLanes.join(', ') : 'none'}</span></div>
+      <div class="row"><span>uptime</span><span>${h.uptimeS ?? '?'} s</span></div>`;
+
+    const d = lanes.deepseek || {}; const dd = d.detail || {};
+    const dOk = !!d.usable;
+    const tok = dd.token || {};
+    $('laneDeepseek').innerHTML = `
+      <div class="row"><span><b>DeepSeek</b></span><span><span class="pill ${dOk ? 'ok' : 'bad'}">${dOk ? 'usable' : 'down'}</span></span></div>
+      <div class="row"><span>token</span><span><span class="pill ${tok.valid ? 'ok' : 'bad'}">${tok.valid ? 'valid' : ('code ' + (tok.code ?? '?'))}</span></span></div>
+      <div class="row"><span>egress</span><span>${esc(dd.egress ?? '?')}</span></div>
+      <div class="row"><span>sidecar</span><span>${esc(dd.sidecar ? dd.sidecar.host + ':' + dd.sidecar.port : '—')}</span></div>
+      <div class="row"><span>sessions</span><span>${dd.sessions ?? '—'}</span></div>
+      <div class="row"><span>gate</span><span>${esc(JSON.stringify(dd.ds_gate ?? {}))}</span></div>`;
+
+    const c = lanes.chatgpt || {};
+    const cOk = !!c.usable;
+    $('laneChatgpt').innerHTML = `
+      <div class="row"><span><b>ChatGPT</b></span><span><span class="pill ${cOk ? 'ok' : 'bad'}">${cOk ? 'usable' : 'down'}</span></span></div>
+      <div class="row"><span>credential</span><span>${c.hasCredential ? 'present' : 'missing'}</span></div>
+      <div class="row"><span>mints</span><span>${c.mints ?? '—'}</span></div>
+      <div class="row"><span>token exp</span><span>${c.expiresInS != null ? Math.round(c.expiresInS/3600) + ' h' : '—'}</span></div>
+      <div class="row"><span>chats</span><span>${(c.stats && c.stats.chats) ?? '—'}</span></div>`;
+  }
+
+  async function pollHealth() {
+    try {
+      const r = await fetch('/health', { cache: 'no-store' });
+      const h = await r.json();
+      renderStatus(h);
+      $('raw').textContent = JSON.stringify(h, null, 2);
+      $('stamp').textContent = 'updated ' + new Date().toLocaleTimeString();
+    } catch (e) {
+      $('dot').className = 'dot bad';
+      $('hdrSub').textContent = 'health unreachable';
+    }
+  }
+
+  async function send() {
+    const text = input.value.trim();
+    if (!text || state.busy) return;
+    state.busy = true; sendBtn.disabled = true;
+    input.value = ''; input.style.height = '42px';
+    state.messages.push({ role: 'user', content: text });
+    addMsg('user', text);
+
+    const model = modelSel.value || 'deepseek-chat';
+    const t0 = performance.now();
+    const asst = addMsg('asst', '');
+    let buf = '', answer = '';
+    try {
+      const res = await fetch('/v1/chat/completions', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model, messages: state.messages, stream: true }),
+      });
+      if (!res.ok || !res.body) {
+        const t = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status} ${t.slice(0, 240)}`);
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          try {
+            const j = JSON.parse(payload);
+            if (j.error) throw new Error(j.error.message || 'error');
+            const delta = j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
+            if (delta) { answer += delta; asst.firstChild.textContent = answer; msgsEl.scrollTop = msgsEl.scrollHeight; }
+          } catch (e) { if (e.message && !/JSON/.test(e.message)) throw e; }
+        }
+      }
+      if (!answer) throw new Error('empty response');
+      state.messages.push({ role: 'assistant', content: answer });
+      const ms = Math.round(performance.now() - t0);
+      const meta = document.createElement('div'); meta.className = 'meta';
+      meta.textContent = `${model} · ${ms} ms`; asst.appendChild(meta);
+    } catch (e) {
+      asst.className = 'msg err';
+      asst.innerHTML = '⚠ ' + esc(e.message || String(e));
+    } finally {
+      state.busy = false; sendBtn.disabled = false; input.focus();
+    }
+  }
+
+  sendBtn.onclick = send;
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+  $('clear').onclick = () => { state.messages = []; msgsEl.innerHTML = ''; };
+
+  loadModels();
+  pollHealth();
+  setInterval(pollHealth, 5000);
+  addMsg('asst', 'Ready. Pick a model and say something.');
+})();
+</script>
+</body>
+</html>
