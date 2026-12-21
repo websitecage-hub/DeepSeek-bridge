@@ -1376,6 +1376,17 @@ async function probeLaneAtBoot(round = 0) {
     if (st && st.valid === true) { console.log('[auth] lane token is alive'); return; }
     if (st && st.valid === false && (st.code === 40003 || st.code === 40002)) {
       noteInvalidToken(acct);
+      // A dead token at boot is exactly the case the trusted-device signature
+      // exists for: re-login headlessly instead of parking the lane until the
+      // next keepalive tick.
+      if (AUTO_LOGIN && acct.credentials) {
+        const back = await reloginLane(acct).catch(() => null);
+        if (back && back.token) {
+          clearDsGate('re-login');
+          console.log('[auth] boot re-login ok (trusted-device signature)');
+          return;
+        }
+      }
       console.error('[auth] stored token is revoked (code ' + st.code + '); DeepSeek parked, fallback serving');
       return;
     }
