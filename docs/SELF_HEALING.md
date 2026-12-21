@@ -45,7 +45,7 @@ DSAUTH_AUTO=1
 fresh token. Verified locally: boot with a dead token ->
 `[auth] lane default re-logged in (signature)` -> `[gate] cleared (re-login)`.
 
-Trusted device expires 2027-06-15 (`expire_at 1813397664`).
+Trusted device expires 2027-06-19 (`expire_at 1813397664`).
 
 ## Fallback if the trusted device is ever lost
 
