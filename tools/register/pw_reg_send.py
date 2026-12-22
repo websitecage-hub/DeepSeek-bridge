@@ -7,6 +7,25 @@ KEY=os.environ.get("GEMINI_API_KEY","")
 GMAIL_USER="wap58130@gmail.com"; GMAIL_APP=os.environ.get("GMAIL_APP_PASS","")
 MENU='button[aria-label*="Accessibility"], button[aria-label*="无障碍"], button[aria-label*="hCaptcha"], button[aria-label*="hcaptcha"]'
 NEXT=['next','verify','submit','continue']
+
+def proxy_from_env():
+    """SIGNUP_PROXY: http://user:pass@host:port  (or host:port:user:pass)."""
+    import os
+    raw=os.environ.get("SIGNUP_PROXY","").strip()
+    if not raw: return None
+    if raw.startswith(("http://","https://","socks5://")):
+        u=raw
+        m=re.match(r"^(\w+)://(?:([^:@/]+):([^@/]+)@)?([^:/]+):(\d+)$", u)
+        if not m: return {"server": u}
+        scheme,user,pw,host,port=m.groups()
+        d={"server": f"{scheme}://{host}:{port}"}
+        if user: d["username"]=user; d["password"]=pw
+        return d
+    parts=raw.split(":")
+    if len(parts)==4:   # host:port:user:pass
+        host,port,user,pw=parts
+        return {"server": f"http://{host}:{port}", "username": user, "password": pw}
+    return {"server": f"http://{raw}"}
 EMAIL=sys.argv[1]; PASSWORD=sys.argv[2] if len(sys.argv)>2 else "Anshusingh99x"
 def ask(q):
     r=requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
@@ -20,9 +39,22 @@ def frame_of(p):
     return None
 with sync_playwright() as pw:
     b=pw.chromium.launch(executable_path=EXE, headless=True, args=["--no-sandbox","--disable-blink-features=AutomationControlled"])
-    ctx=b.new_context(locale="en-IN", timezone_id="Asia/Kolkata", user_agent=UA, viewport={"width":1366,"height":900})
+    PX=proxy_from_env()
+    ctx=b.new_context(locale="en-IN", timezone_id="Asia/Kolkata", user_agent=UA, viewport={"width":1366,"height":900}, **({"proxy":PX} if PX else {}))
+    print("PROXY:", PX["server"] if PX else "(direct)")
     ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined});")
     p=ctx.new_page()
+    devices={}
+    def on_resp(r):
+        u=r.url
+        if "deviceprofile" in u or "portal101" in u or "fengkongcloud" in u:
+            try:
+                j=r.json()
+                det=j.get("detail") or {}
+                did=det.get("deviceId") or det.get("device_id")
+                if did: devices["id"]=did; print("  SHUMEI deviceId captured:", len(did), "chars")
+            except Exception: pass
+    ctx.on("response", on_resp)
     p.goto("https://chat.deepseek.com/sign_up", wait_until="domcontentloaded", timeout=60000)
     p.wait_for_timeout(3000)
     ins=p.locator("input"); ins.nth(0).fill(EMAIL); ins.nth(1).fill(PASSWORD); ins.nth(2).fill(PASSWORD)
@@ -70,7 +102,7 @@ with sync_playwright() as pw:
         time.sleep(8)
     print("code:", code)
     if code:
-        json.dump({"email":EMAIL,"password":PASSWORD,"code":code}, open("/home/codespace/Dshtest/.reg_pending.json","w"))
+        json.dump({"email":EMAIL,"password":PASSWORD,"code":code,"shumei":("B"+devices["id"] if devices.get("id") else None)}, open("/home/codespace/Dshtest/.reg_pending.json","w"))
         os.chmod("/home/codespace/Dshtest/.reg_pending.json",0o600)
         print("saved .reg_pending.json")
     b.close()

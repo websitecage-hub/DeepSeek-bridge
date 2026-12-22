@@ -57,7 +57,9 @@ def solve_captcha(p):
 
 with sync_playwright() as pw:
     b=pw.chromium.launch(executable_path=EXE, headless=True, args=["--no-sandbox","--disable-blink-features=AutomationControlled"])
-    ctx=b.new_context(locale="en-IN", timezone_id="Asia/Kolkata", user_agent=UA, viewport={"width":1366,"height":900})
+    PX=proxy_from_env()
+    ctx=b.new_context(locale="en-IN", timezone_id="Asia/Kolkata", user_agent=UA, viewport={"width":1366,"height":900}, **({"proxy":PX} if PX else {}))
+    print("PROXY:", PX["server"] if PX else "(direct)")
     ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined});")
     ctx.route("**/api/v0/users/mfa/trusted_device/**", lambda r: r.abort())
     def fix_register(route):
@@ -121,4 +123,5 @@ with sync_playwright() as pw:
         fn=f"/home/codespace/Dshtest/.acct_{re.sub(r'[^a-z0-9]','_',EMAIL.lower())}.json"
         open(fn,"w").write(json.dumps(out)); os.chmod(fn,0o600)
         print("saved", fn)
-    b.close()
+        b.close()
+
