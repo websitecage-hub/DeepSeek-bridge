@@ -137,6 +137,7 @@ const LANES = {
     /** in-process: the client already takes {messages, model, onDelta}. */
     async chat({ messages, model, onDelta }) {
       const { client } = chatgptContext();
+      if (this._lastError) this._lastError = null;
       // /v1/chat/completions is STATELESS: the caller sends the whole history
       // every time. The client, however, remembers the conversation it just held
       // so it can thread `parent_message_id` within one chat. Left alone, that
@@ -146,17 +147,30 @@ const LANES = {
       // worked and every turn after it came back empty.
       client.conversationId = null;
       client.parentMessageId = null;
-      const r = await client.chat({ messages, model, onDelta });
-      // If the caller wanted deltas, say so, and the stream loop must NOT also
-      // emit the whole text at the end -- doing both repeats the answer. (Seen
-      // live: the same string arrived as a delta and again as a final chunk.)
-      return onDelta ? { streamed: true } : r.text;
+      try {
+        const r = await client.chat({ messages, model, onDelta });
+        // If the caller wanted deltas, say so, and the stream loop must NOT also
+        // emit the whole text at the end -- doing both repeats the answer. (Seen
+        // live: the same string arrived as a delta and again as a final chunk.)
+        this._lastError = null;
+        return onDelta ? { streamed: true } : r.text;
+      } catch (e) {
+        // Health used to say usable:true forever because it only checked that a
+        // cookie existed -- a revoked OAuth grant still mints a valid-looking JWT.
+        // Record the real error so /health tells the truth.
+        this._lastError = { at: Date.now(), message: String((e && e.message) || e).slice(0, 160) };
+        throw e;
+      }
     },
     status() {
       try {
         const { auth, client } = chatgptContext();
         const s = auth.status();
-        return { lane: 'chatgpt', usable: !!s.hasSession, hasCredential: !!s.hasSession, mints: s.mints, expiresInS: s.expiresInS, stats: client.stats };
+        const err = this._lastError;
+        const recent = err && Date.now() - err.at < 5 * 60 * 1000;
+        return { lane: 'chatgpt', usable: !!s.hasSession && !recent, hasCredential: !!s.hasSession,
+          mints: s.mints, expiresInS: s.expiresInS, stats: client.stats,
+          ...(err ? { lastError: err.message, lastErrorAt: new Date(err.at).toISOString() } : {}) };
       } catch (e) { return { lane: 'chatgpt', usable: false, error: String(e.message || e).slice(0, 120) }; }
     },
   },
