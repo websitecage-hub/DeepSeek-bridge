@@ -54,3 +54,24 @@ read-only.
 Practical options: (a) one well-aged account (the original one) and let its
 40303 gate decay; (b) sign up on a residential/mobile connection; (c) accept the
 ~5-day token lifetime and re-capture manually.
+
+## Test 2026-12-23 — fresh Shumei device per account (the proposed fix)
+
+Tested the "use a fresh device_id per account" hypothesis:
+
+| device_id in register body | result |
+|---|---|
+| fresh 88-char id captured from the page's own `deviceprofile/v4` (`BeAtyncf…`), "B"+88 | `biz_code 11 RISK_DEVICE_DETECTED` |
+| + per-account derived `x-device-id` (UUID from sha1) | `RISK_DEVICE_DETECTED` |
+| + old `x-device-id` | `RISK_DEVICE_DETECTED` |
+| full browser signup (page mints its own fresh device; a11y captcha; fresh code) | `RISK_DEVICE_DETECTED` |
+| + solved Shumei `shumei_verification` in the register body | `RISK_DEVICE_DETECTED` |
+| aged/known Shumei device | register OK → account **muted 365 days** (`mute_until` +365d) |
+
+So from this datacenter egress: fresh device = rejected; known device = accepted
+but the account is born muted. `x-hif-leim` was present on the chat attempt
+(the bridge always fetches it), so it is not the cause; the mute is set at
+creation (not a request-count mute).
+
+Conclusion: the egress is the deciding factor. The fresh-device + hif recipe
+cannot be validated from here; it needs a clean sticky residential/mobile exit.
