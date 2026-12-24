@@ -343,6 +343,7 @@ function accountsFromEnv() {
   if (base) out.push(base);
   const tokens = String(process.env.DEEPSEEK_TOKENS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const devices = String(process.env.DEEPSEEK_DEVICE_IDS || '').split(',').map((s) => s.trim());
+  const shumeis = String(process.env.DEEPSEEK_SHUMEI_IDS || '').split(',').map((s) => s.trim());
   tokens.forEach((token, i) => {
     const id = 'lane' + (i + 2);
     if (out.some((a) => a.id === id || a.token === token)) return;
@@ -351,6 +352,7 @@ function accountsFromEnv() {
       id,
       token,
       deviceId: devices[i] || deriveDeviceId(token),
+      shumeiId: shumeis[i] || (base ? base.shumeiId : '') || '',
       credentials: null,
       proxyOverride: base ? base.proxyOverride : null,
       timezoneOffset: Number(process.env.DEEPSEEK_TZ_OFFSET || 19800),
