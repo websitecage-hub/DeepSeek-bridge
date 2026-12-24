@@ -328,6 +328,31 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { object: 'list', data });
   }
 
+  // /admin/* — pass-through to the DeepSeek bridge control plane. The bridge
+  // enforces ADMIN_KEY itself; the relay forwards method, auth header and body.
+  if (path.startsWith('/admin/')) {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = Buffer.concat(chunks);
+    try {
+      const r = await fetch(`${DS_BASE_URL}${req.url}`, {
+        method: req.method,
+        headers: {
+          'content-type': req.headers['content-type'] || 'application/json',
+          ...(req.headers['authorization'] ? { authorization: req.headers['authorization'] } : {}),
+          ...(req.headers['x-admin-key'] ? { 'x-admin-key': req.headers['x-admin-key'] } : {}),
+        },
+        body: (req.method === 'GET' || req.method === 'HEAD') ? undefined : body,
+        signal: AbortSignal.timeout(120000),
+      });
+      const text = await r.text();
+      res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json' });
+      return res.end(text);
+    } catch (e) {
+      return json(res, 502, { error: { message: 'admin proxy failed: ' + String((e && e.message) || e).slice(0, 120) } });
+    }
+  }
+
   // /diag/hif — is DeepSeek's anti-abuse poller reachable FROM THIS EGRESS?
   //
   // The hif header is necessary to stay out of the 40303 hCaptcha gate, and it
