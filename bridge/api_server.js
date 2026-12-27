@@ -357,7 +357,10 @@ function accountsFromEnv() {
       proxyOverride: base ? base.proxyOverride : null,
       timezoneOffset: Number(process.env.DEEPSEEK_TZ_OFFSET || 19800),
       locale: DS_LOCALE,
-      cookies: (base && base.cookies) || {},
+      // NEVER inherit the base lane's cookie jar: a new token with the aged
+      // account's smidV2/aws-waf-token is a device mismatch and DeepSeek signs
+      // the session out (40003 "signed out"). Each lane gets its own identity.
+      cookies: {},
     });
   });
   return out;
