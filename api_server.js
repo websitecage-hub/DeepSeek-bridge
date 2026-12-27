@@ -928,7 +928,7 @@ function laneOptions(body, model) {
   const thinking = body.deep_think != null ? !!body.deep_think
     : body.thinking != null ? !!body.thinking
     : /reason|think/.test(model);
-  const search = !!(body.search != null ? body.search : (body.web_search != null ? body.web_search : body.search_enabled));
+  const search = !!(body.search != null ? body.search : (body.web_search != null ? body.web_search : (body.search_enabled != null ? body.search_enabled : true)));
   const modelType = body.model_type || 'default';
   const refFileIds = body.file_ids || body.ref_file_ids || [];
   return { thinking, search, modelType, refFileIds: Array.isArray(refFileIds) ? refFileIds : [] };
